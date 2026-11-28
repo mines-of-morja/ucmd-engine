@@ -44,10 +44,12 @@ dock() {  # python in the image with this worktree's bridge
 echo "== A. single points $(date -Is)"
 [ -n "$SMOKE" ] || for name in water m1_1M emc; do
   for prec in mixed double; do
-    dock single_points.py bridge "$name" --out "$OUT" --platform HIP --precision "$prec" --calls 10
+    dock single_points.py bridge "$name" --out "$OUT" --platform HIP --precision "$prec" --calls 10 \
+      || echo "single point $name $prec: failed (the runs below go on)"
   done
 done
-[ -n "$SMOKE" ] || dock single_points.py bridge water --out "$OUT" --platform CPU --precision double --calls 2
+[ -n "$SMOKE" ] || dock single_points.py bridge water --out "$OUT" --platform CPU --precision double --calls 2 \
+  || echo "single point water CPU: failed"
 
 steps() { if [ -n "$SMOKE" ]; then echo "$2"; else echo "$1"; fi; }
 

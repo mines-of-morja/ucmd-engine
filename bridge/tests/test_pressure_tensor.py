@@ -176,3 +176,16 @@ def test_constraints_are_refused() -> None:
 def test_bonded_groups_are_the_connected_atoms() -> None:
     groups = bonded_groups(6, [(0, 1), (1, 2), (4, 5)])
     assert groups.tolist() == [0, 0, 0, 1, 2, 2]
+
+
+def test_the_probe_context_is_triclinic_from_the_start(tmp_path: Path) -> None:
+    """OpenMM's GPU platforms refuse to change a context's box from rectangular to triclinic, as
+    the shear strains do (HIP, 2026-11-28): the probe starts with a tilted default box. The
+    tensor does not depend on that default (the cell is set before every energy)."""
+    probe, top = probe_for(dimer_package(tmp_path, CUBIC))
+    b = probe.context.getSystem().getDefaultPeriodicBoxVectors()[1].value_in_unit(unit.nanometer)
+    assert b[0] != 0.0
+    x, v = top.positions_nm, top.velocities_nm_ps
+    kinetic = (v * top.masses_amu[:, None]).T @ v
+    want = (kinetic + analytic_virial(x, CUBIC)) / abs(np.linalg.det(CUBIC)) * BAR_PER_KJMOL_NM3
+    np.testing.assert_allclose(probe.tensor(x, v, CUBIC), want, rtol=0, atol=0.1)

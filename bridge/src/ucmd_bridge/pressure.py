@@ -109,6 +109,14 @@ class TensorProbe:
         )  # fmt: skip
         self.tail_virial_v = float(tail_virial_v)
         self.strain = float(strain)
+        # The shear strains make the cell triclinic, and OpenMM's GPU platforms refuse to switch a
+        # context from a rectangular to a triclinic box ("The box shape has changed", HIP,
+        # 2026-11-28): a slightly tilted default box makes the context triclinic from the start.
+        # The cell is set before every evaluation, so the default itself is never used.
+        a, b, c = (v.value_in_unit(unit.nanometer) for v in system.getDefaultPeriodicBoxVectors())
+        if b[0] == 0.0 and c[0] == 0.0 and c[1] == 0.0:
+            b = mm.Vec3(1e-3 * a[0], b[1], b[2])
+            system.setDefaultPeriodicBoxVectors(mm.Vec3(*a), b, mm.Vec3(*c))
         self.context = mm.Context(system, mm.VerletIntegrator(0.001), platform, properties)
 
     def _energy(self, positions: np.ndarray, cell: np.ndarray) -> float:
