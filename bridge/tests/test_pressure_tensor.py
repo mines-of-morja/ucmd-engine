@@ -142,7 +142,8 @@ def test_the_probe_system_has_the_forces_of_the_model(tmp_path: Path) -> None:
         ctx.setPeriodicBoxVectors(*(mm.Vec3(*row) for row in CUBIC))
         ctx.setPositions(top.positions_nm)
         state = ctx.getState(getForces=True)
-        forces.append(state.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer))
+        f = state.getForces(asNumpy=True)
+        forces.append(f.value_in_unit(unit.kilojoule_per_mole / unit.nanometer))
     np.testing.assert_allclose(forces[1], forces[0], rtol=0, atol=1e-9)
 
 

@@ -28,6 +28,10 @@ NAME="ucmd-openmm-$$-$(date +%s)"
 args+=(--name "$NAME")
 setsid bash -c "while kill -0 $$ 2>/dev/null; do sleep 5; done; docker rm -f $NAME" \
   < /dev/null > /dev/null 2>&1 &
+# V-1 validation only: the file for the tensor diagnostics (openmm_backend.DIAGNOSTICS_ENV)
+if [ -n "${UCMD_BRIDGE_TENSOR_DIAGNOSTICS:-}" ]; then
+  args+=(-e "UCMD_BRIDGE_TENSOR_DIAGNOSTICS=$UCMD_BRIDGE_TENSOR_DIAGNOSTICS")
+fi
 # ADR 0012: the run records which image it ran in
 args+=(-e "UCMD_OPENMM_IMAGE=$IMAGE" -e "UCMD_OPENMM_IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE")")
 exec docker run "${args[@]}" -w "$PWD" --user "$(id -u):$(id -g)" -e HOME=/tmp \

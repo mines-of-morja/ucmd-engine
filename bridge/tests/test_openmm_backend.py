@@ -255,9 +255,12 @@ TENSOR = ["pressure_xx_bar", "pressure_yy_bar", "pressure_zz_bar", "pressure_xy_
           "pressure_xz_bar", "pressure_yz_bar"]  # fmt: skip
 
 
-def _water_box(tmp: Path, n_side: int = 6, spacing: float = 0.31, seed: int = 8) -> None:
+def _water_box(tmp: Path, n_side: int = 6, spacing: float = 0.36, seed: int = 8) -> None:
     """n_side³ flexible SPC/Fw molecules (the water-2 fixture's force field) on a lattice with
-    random orientations, a little off the equilibrium geometry, and 300 K velocities."""
+    random orientations, a little off the equilibrium geometry, and 300 K velocities. At 0.36 nm
+    the closest contacts give pressures of a few kbar; at 0.31 nm (liquid density) random
+    orientations put atoms 0.1 nm apart, |P_ab| reaches 14 kbar, and the O(ε²) error of the
+    central differences grows to 3 bar (validation/v1-pressure-tensor/REPORT.md)."""
     rng = np.random.default_rng(seed)
     pkg = tmp / "system.ucsys"
     doc = json.loads((pkg / "system.json").read_text())
@@ -277,7 +280,11 @@ def _water_box(tmp: Path, n_side: int = 6, spacing: float = 0.31, seed: int = 8)
     np.save(pkg / "positions.npy", np.array(x))
     masses = np.tile([15.9994, 1.008, 1.008], n)
     kt = BOLTZMANN_KJMOL_K * 300.0
-    np.save(pkg / "velocities.npy", rng.normal(size=(3 * n, 3)) * np.sqrt(kt / masses)[:, None])
+    v = rng.normal(size=(3 * n, 3)) * np.sqrt(kt / masses)[:, None]
+    # without total momentum: the engine removes it from package velocities at the start, the
+    # bridge does not, and the two start states would differ by M V⊗V (about 10 bar here)
+    v -= (masses[:, None] * v).sum(0) / masses.sum()
+    np.save(pkg / "velocities.npy", v)
 
 
 def test_the_pressure_tensor_equals_the_engines(tmp_path: Path) -> None:

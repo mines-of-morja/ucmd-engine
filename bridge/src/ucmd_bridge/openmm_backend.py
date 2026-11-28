@@ -567,7 +567,8 @@ def run(args: argparse.Namespace) -> int:
                 state.getVelocities(asNumpy=True).value_in_unit(unit.nanometer / unit.picosecond)
             )
             if diagnostics is not None:
-                tensor, extra = tensor_probe.with_diagnostics(x_nm, v_nm_ps, cell, diagnostics.groups)
+                groups = diagnostics.groups
+                tensor, extra = tensor_probe.with_diagnostics(x_nm, v_nm_ps, cell, groups)
                 diagnostics.write(s, t_ps, extra)
             else:
                 tensor = tensor_probe.tensor(x_nm, v_nm_ps, cell)
