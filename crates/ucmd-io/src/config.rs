@@ -505,14 +505,28 @@ pub struct BackendSection {
 
 impl MachineProfile {
     /// Load from `$UCMD_MACHINE_PROFILE`, `$XDG_CONFIG_HOME/ucmd/machine.toml` or
-    /// `~/.config/ucmd/machine.toml`; defaults if none exists.
+    /// `~/.config/ucmd/machine.toml`; defaults if none exists. A profile named by the variable must
+    /// exist ([`Self::load_from`]).
     pub fn load() -> Result<Self, SpecError> {
-        let candidates = [
+        Self::load_from(
             std::env::var_os("UCMD_MACHINE_PROFILE").map(PathBuf::from),
             std::env::var_os("XDG_CONFIG_HOME").map(|d| PathBuf::from(d).join("ucmd/machine.toml")),
             std::env::var_os("HOME").map(|d| PathBuf::from(d).join(".config/ucmd/machine.toml")),
-        ];
-        match candidates.into_iter().flatten().find(|p| p.is_file()) {
+        )
+    }
+
+    /// The search of [`Self::load`]. `named` (the variable; empty counts as unset) must be a readable
+    /// profile: skipping it would run another backend than the one asked for (invariant 7). `xdg` and
+    /// `home` are optional; without any file the defaults apply.
+    pub fn load_from(
+        named: Option<PathBuf>,
+        xdg: Option<PathBuf>,
+        home: Option<PathBuf>,
+    ) -> Result<Self, SpecError> {
+        if let Some(path) = named.filter(|p| !p.as_os_str().is_empty()) {
+            return Self::from_file(&path);
+        }
+        match [xdg, home].into_iter().flatten().find(|p| p.is_file()) {
             Some(path) => Self::from_file(&path),
             None => Ok(Self::default()),
         }
@@ -555,7 +569,49 @@ impl MachineProfile {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::{FileOutput, ThermoOutput};
+    use super::{FileOutput, MachineProfile, ThermoOutput};
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ucmd-io-profile-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const GPU: &str = "[backend]\nkind = \"openmm\"\nplatform = \"HIP\"\nprecision = \"mixed\"\n";
+
+    /// Invariant 7: a profile named by `$UCMD_MACHINE_PROFILE` that does not exist is an error. Before, the search
+    /// skipped it and fell back to the per-user profile, so a mistyped path ran a GPU job on the CPU reference backend
+    /// without a word (found in V-3, 2026-11-28).
+    #[test]
+    fn a_named_profile_that_does_not_exist_is_an_error() {
+        let d = scratch("missing");
+        let home = d.join("home.toml");
+        std::fs::write(&home, "").unwrap();
+        let err =
+            MachineProfile::load_from(Some(d.join("typo.toml")), None, Some(home)).unwrap_err();
+        assert!(err.to_string().contains("typo.toml"), "{err}");
+    }
+
+    #[test]
+    fn a_named_profile_wins_and_the_per_user_files_are_optional() {
+        let d = scratch("search");
+        let named = d.join("gpu.toml");
+        std::fs::write(&named, GPU).unwrap();
+        let home = d.join("home.toml");
+        std::fs::write(&home, "").unwrap();
+        let p =
+            MachineProfile::load_from(Some(named), Some(d.join("nope.toml")), Some(home.clone()))
+                .unwrap();
+        assert_eq!(p.backend.unwrap().kind, "openmm");
+        // an empty variable counts as unset; a missing XDG file is skipped
+        let p =
+            MachineProfile::load_from(Some(PathBuf::new()), Some(d.join("nope.toml")), Some(home))
+                .unwrap();
+        assert!(p.backend.is_none());
+        let p = MachineProfile::load_from(None, None, Some(d.join("nope.toml"))).unwrap();
+        assert!(p.backend.is_none());
+    }
 
     /// Spec 0.1.1 added `pressure_tensor` to `[output.thermo]`, 0.1.3 `pressure_molecular`. Without them the resolved
     /// configuration must serialize exactly as before, or the restart fingerprint of every run
