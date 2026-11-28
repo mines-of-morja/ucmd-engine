@@ -83,7 +83,7 @@ def prepare(a) -> int:
     out = {
         "name": a.name, "package": str(a.package), "trajectory": str(a.trajectory),
         "frame": a.frame, "frame_step": step, "temperature_K": a.temperature_K, "seed": a.seed,
-        "n_atoms": int(len(x)), "cell_nm": cell.tolist(),
+        "n_atoms": len(x), "cell_nm": cell.tolist(),
         "engine": r.stderr.splitlines()[0] if r.stderr else "",
         "engine_seconds": time.perf_counter() - t0,
         "tensor_bar": [float(row[names.index(c)]) for c in COLUMNS],
@@ -99,7 +99,6 @@ def prepare(a) -> int:
 def bridge(a) -> int:
     import openmm as mm
     from openmm import unit
-
     from ucmd_bridge.model import NonbondedSettings, build_system, tail_virial_v
     from ucmd_bridge.package import load
     from ucmd_bridge.pressure import TensorProbe, bonded_groups

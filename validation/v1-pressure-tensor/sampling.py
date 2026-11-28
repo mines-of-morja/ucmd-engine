@@ -13,6 +13,7 @@ Units: bar, ps, Pa s. Numbers are printed and written to --out; nothing is judge
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 from pathlib import Path
 
@@ -77,7 +78,7 @@ def main() -> int:
         whole = eta_running(s, dt, vol, a.temperature_K, n_lag)
         edges = np.linspace(0, s.shape[1], a.blocks + 1).astype(int)
         per = [eta_running(s[:, i:j], dt, vol, a.temperature_K, n_lag)[-1]
-               for i, j in zip(edges[:-1], edges[1:], strict=True)]  # fmt: skip
+               for i, j in itertools.pairwise(edges)]  # fmt: skip
         mean = float(np.mean(per))
         sem = float(np.std(per, ddof=1) / np.sqrt(len(per)))
         row = {"interval_fs": round(dt * 1000, 3), "eta_mPa_s": mean * 1e3,
