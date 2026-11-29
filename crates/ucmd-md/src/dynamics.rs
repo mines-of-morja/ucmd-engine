@@ -48,6 +48,9 @@ pub struct DynamicsConfig {
     /// The centre-of-mass momentum is removed (initially and/or periodically): 3 fewer degrees
     /// of freedom.
     pub com_removed: bool,
+    /// The angular momentum is removed at the start and stays zero (non-periodic systems): 3
+    /// fewer degrees of freedom.
+    pub angular_removed: bool,
     /// Request the energy at every step (needed for conserved-energy monitoring).
     pub energy_every_step: bool,
     /// Request the virial at every step (needed for pressure output and barostats).
@@ -61,6 +64,7 @@ impl DynamicsConfig {
             dt_ps,
             remove_com_every: 0,
             com_removed: false,
+            angular_removed: false,
             energy_every_step: true,
             virial_every_step: false,
         }
@@ -255,7 +259,12 @@ impl<P: ForceProvider> Dynamics<P> {
             })?;
         let masses = system.masses().to_vec();
         let inverse_masses = masses.iter().map(|m| 1.0 / m).collect();
-        let dof = degrees_of_freedom(n, system.n_constraints(), config.com_removed, false);
+        let dof = degrees_of_freedom(
+            n,
+            system.n_constraints(),
+            config.com_removed,
+            config.angular_removed,
+        );
         let mut dynamics = Self {
             provider,
             config,

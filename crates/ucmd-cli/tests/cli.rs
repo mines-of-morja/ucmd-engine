@@ -929,3 +929,111 @@ fn rigid_water_runs_and_minimizes_with_constraints() {
         }
     }
 }
+
+/// (temperature_K, kinetic_kjmol) of every thermo row.
+fn temperature_and_kinetic(table: &Path) -> Vec<(f64, f64)> {
+    let text = std::fs::read_to_string(table).unwrap();
+    let mut lines = text.lines();
+    let names: Vec<&str> = lines
+        .next()
+        .unwrap()
+        .trim_start_matches("# ")
+        .split('\t')
+        .collect();
+    let col = |n: &str| names.iter().position(|c| *c == n).unwrap();
+    let (t, k) = (col("temperature_K"), col("kinetic_kjmol"));
+    lines
+        .map(|l| {
+            let v: Vec<f64> = l.split('\t').map(|x| x.parse().unwrap()).collect();
+            (v[t], v[k])
+        })
+        .collect()
+}
+
+/// An NVE run of the two SPC/Fw molecules of `water-2` in vacuum with generated velocities at
+/// 300 K; `momentum` is extra run.toml text, `rigid` holds the three distances of each molecule.
+fn water_start(name: &str, momentum: &str, rigid: bool) -> Option<Vec<(f64, f64)>> {
+    let spec = spec()?;
+    let dir = run_dir(
+        name,
+        &spec,
+        "water-2",
+        &format!(
+            "spec_version = \"0.1.0\"\nsystem = \"system.ucsys\"\n\n[run]\n\
+             integrator = \"velocity-verlet\"\ntimestep_fs = 0.2\nsteps = 20\nseed = 5\n\n\
+             [velocities]\ngenerate = \"maxwell-boltzmann\"\ntemperature_K = 300.0\n\n{momentum}\n\
+             [[providers]]\nkind = \"force-field\"\ncoulomb = \"direct\"\n\n\
+             [output]\ndirectory = \"out\"\n\n[output.thermo]\nfile = \"t.tsv\"\nevery = 1\n"
+        ),
+    );
+    if rigid {
+        let path = dir.join("system.ucsys/system.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // the distances the fixture's positions already have: molecule 0 gives the lengths and
+        // molecule 1 is placed as its rigid copy, 0.5 nm away
+        let mut x =
+            ucmd_io::npy::read_vec3_array(&dir.join("system.ucsys/positions.npy"), 6).unwrap();
+        for k in 0..3 {
+            x[3 + k] = x[k] + ucmd_core::Vec3::new(0.5, 0.1, 0.05);
+        }
+        ucmd_io::npy::write_vec3_array(&dir.join("system.ucsys/positions.npy"), &x).unwrap();
+        doc["molecule_types"]["SPCFw"]["constraints"] = serde_json::json!([
+            {"atoms": [0, 1], "length_nm": (x[0] - x[1]).length()},
+            {"atoms": [0, 2], "length_nm": (x[0] - x[2]).length()},
+            {"atoms": [1, 2], "length_nm": (x[1] - x[2]).length()}
+        ]);
+        std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
+    }
+    let out = ucmd()
+        .arg("run")
+        .arg(dir.join("run.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(temperature_and_kinetic(&dir.join("out/t.tsv")))
+}
+
+/// N_f that the thermo table used: 2K / (T k_B).
+fn degrees_of_freedom_of(row: (f64, f64)) -> f64 {
+    2.0 * row.1 / (row.0 * ucmd_core::units::BOLTZMANN_KJMOL_K)
+}
+
+/// The start velocities are scaled after the constraint projection, so that the run starts at the
+/// requested temperature (it started at 300 K · N_f/(3N − 3) = 180 K on average).
+#[test]
+fn a_constrained_run_starts_at_the_requested_temperature() {
+    let Some(rows) = water_start("start_constrained", "", true) else {
+        return;
+    };
+    // 18 coordinates − 6 constraints − 3 for the centre of mass
+    assert!((degrees_of_freedom_of(rows[0]) - 9.0).abs() < 1e-6);
+    assert!((rows[0].0 - 300.0).abs() < 1e-6, "T₀ = {}", rows[0].0);
+}
+
+/// `remove_angular` takes three degrees of freedom from the start and from the run, and the start
+/// has the requested temperature after the rotation is removed.
+#[test]
+fn remove_angular_is_counted_and_the_start_temperature_holds() {
+    for (name, rigid, dof) in [
+        ("angular_flexible", false, 12.0),
+        ("angular_rigid", true, 6.0),
+    ] {
+        let Some(rows) = water_start(name, "[momentum]\nremove_angular = true\n", rigid) else {
+            return;
+        };
+        for row in &rows {
+            let used = degrees_of_freedom_of(*row);
+            assert!((used - dof).abs() < 1e-6, "{name}: N_f {used}, not {dof}");
+        }
+        assert!(
+            (rows[0].0 - 300.0).abs() < 1e-6,
+            "{name}: T₀ = {}",
+            rows[0].0
+        );
+    }
+}
