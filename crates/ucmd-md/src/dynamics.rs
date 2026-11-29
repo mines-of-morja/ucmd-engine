@@ -463,12 +463,31 @@ impl<P: ForceProvider> Dynamics<P> {
                     )
                     .map_err(fail)?;
             }
+            // The noise kicks along the constraints too, and that part is removed below. The heat
+            // is therefore the change of the kinetic energy along the constraint surface, taken
+            // from a projected copy of the velocities before O; the trajectory does not see it.
+            let kinetic_before = if constrained {
+                let mut along = self.spare_velocities.clone();
+                self.constraints
+                    .rattle(
+                        &self.spare_positions,
+                        &mut along,
+                        &self.masses,
+                        &self.inverse_masses,
+                        self.state.cell.as_ref(),
+                        0.5 * dt,
+                    )
+                    .map_err(fail)?;
+                Some(kinetic_energy(&along, &self.masses))
+            } else {
+                None
+            };
+            let mut added = 0.0;
             if let Some(thermostat) = self.thermostat.as_mut() {
-                work += thermostat.apply(&mut self.spare_velocities, &self.masses, self.dof, dt);
+                added = thermostat.apply(&mut self.spare_velocities, &self.masses, self.dof, dt);
             }
             if constrained {
-                // the noise kicks along the constraints too; that part is removed (no virial: O
-                // is not a force)
+                // that part is removed (no virial: O is not a force)
                 self.constraints
                     .rattle(
                         &self.spare_positions,
@@ -480,6 +499,10 @@ impl<P: ForceProvider> Dynamics<P> {
                     )
                     .map_err(fail)?;
             }
+            work += match kinetic_before {
+                Some(before) => kinetic_energy(&self.spare_velocities, &self.masses) - before,
+                None => added,
+            };
             let halfway = if constrained {
                 Some(self.spare_positions.clone())
             } else {
@@ -1925,6 +1948,48 @@ mod tests {
             (pm - p_ideal).abs() < 4.0 * pe + 0.005 * p_ideal,
             "P {pm} ± {pe} vs {p_ideal}"
         );
+    }
+
+    /// The conserved quantity of constrained Langevin dynamics: the heat is the change of the
+    /// kinetic energy along the constraint surface only. Booking the noise before RATTLE removes
+    /// its part along the constraints made H fall by N_c k_BT (1 − c²)/2 per step.
+    #[test]
+    fn constrained_langevin_books_only_the_heat_that_stays() {
+        use crate::random::{STREAM_THERMOSTAT, STREAM_VELOCITIES, stream};
+        use crate::thermostat::Langevin;
+        use ucmd_core::units::BOLTZMANN_KJMOL_K;
+        let (n, d, t, gamma, dt, steps) = (24, 0.12, 300.0, 5.0, 0.001, 5000);
+        let system = rigid_system(&[12.0, 16.0], &[(0, 1, d)], n, [false; 3]);
+        let mut rng = stream(61, STREAM_VELOCITIES);
+        let mut x = Vec::new();
+        for k in 0..n {
+            let c = Vec3::new((k % 5) as f64, (k / 5) as f64, 0.0) * 0.1;
+            let u = unit(&mut rng);
+            x.push(c + u * (0.5 * d));
+            x.push(c - u * (0.5 * d));
+        }
+        let langevin = Box::new(Langevin::new(t, gamma, stream(62, STREAM_THERMOSTAT)));
+        let mut md = Dynamics::new(
+            &system,
+            Tether(50.0),
+            State::new(x, None, None),
+            DynamicsConfig::nve(dt),
+            Some(langevin),
+        )
+        .unwrap();
+        let h0 = md.conserved_energy().unwrap();
+        let mut worst = 0.0f64;
+        md.run(steps, |m| {
+            worst = worst.max((m.conserved_energy().unwrap() - h0).abs());
+        })
+        .unwrap();
+        let c = libm::exp(-gamma * dt);
+        let lost = n as f64 * 0.5 * BOLTZMANN_KJMOL_K * t * (1.0 - c * c) * steps as f64;
+        eprintln!(
+            "constrained Langevin: max |H − H₀| {worst:.3} kJ/mol; booking the removed noise \
+             would give {lost:.0} kJ/mol"
+        );
+        assert!(worst < 0.01 * lost, "{worst} against {lost} kJ/mol");
     }
 
     #[test]
