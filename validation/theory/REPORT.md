@@ -1,8 +1,7 @@
 # The algebraic description (docs/theory.md) against the engine
 
-- **Date:** 2026-11-28.
-- **Engine:** ucmd 0.0.0, release binary built at `36b2837` (the Rust sources are the same at
-  `main` = `dea7ebd`). NumPy 2.5.4, CPU only.
+- **Date:** 2026-11-28; repeated 2026-11-29 after the fixes below.
+- **Engine:** ucmd 0.0.0, release build of branch `theory-and-fixes`. NumPy 2.5.4, CPU only.
 - **Command:** `PYTHON=<python with NumPy> validation/theory/run.sh` (about a minute); output in
   `out/check.txt`.
 - **Method:** [check.py](check.py) implements the equations of `docs/theory.md` independently in
@@ -10,8 +9,8 @@
 - **System:** three five-atom chains and two ions (17 atoms), triclinic box or isolated, with
   every bonded form, 1-4 pairs, exclusions and, in some cases, 12 constraints. **The parameters
   are arbitrary test values, not a force field.**
-- **Result:** the equations reproduce the engine. Three discrepancies in the engine are
-  confirmed (below). No pass threshold was fixed in advance; the numbers are reported as found.
+- **Result:** the equations reproduce the engine. No pass threshold was fixed in advance; the
+  numbers are reported as found.
 
 ## Single points
 
@@ -50,17 +49,23 @@ FIRE to max |F| < 5 kJ mol⁻¹ nm⁻¹: 280 steps in both, final positions equa
   source only).
 - The neighbour list, pair overrides, the geometric combination rule, the potential-shift
   cutoff.
-- The OpenMM backend, the i-PI and ucmd-ff providers.
+- The OpenMM backend and the ucmd-ff provider. The i-PI provider has its own case, `../ipi`.
 
-## Confirmed discrepancies in the engine (not fixed here)
+## Discrepancies found, and fixed
 
-1. **Conserved quantity of constrained Langevin dynamics drifts.** `Dynamics::step_with` books
-   the thermostat's ΔK before RATTLE removes the noise along the constraints.
-   - Measured −149.1 kJ mol⁻¹ ps⁻¹; −N_c k_BT(1 − c²)/2 per step predicts −149.3 (N_c = 12,
-     300 K, γ = 5 ps⁻¹, 20 000 steps).
-   - Without constraints: 0.0.
-2. **Constrained runs start too cold.** `initial_state` scales to T, then
-   `project_initial_state` removes the velocity along the constraints. Step 0 reads 224 K for
-   300 K requested (expected on average: 300 K × 36/48 = 225 K).
-3. **`remove_angular` is not counted during the run.** `Dynamics::new` passes
-   `angular_removed = false`: N_f = 48 instead of 45 for 17 atoms.
+The first run, against `main` (`36b2837`), confirmed three errors. The same cases after the
+fixes:
+
+| Case (17 atoms, 12 constraints, 300 K) | `36b2837` | fixed |
+|---|---|---|
+| constrained Langevin, drift of `conserved_energy` (γ = 5 ps⁻¹, 20 000 steps) | −149.1 kJ mol⁻¹ ps⁻¹ (predicted from the cause: −149.3) | 0.000 |
+| constrained NVE, temperature at step 0 | below 300 K (224 K in the Langevin case) | 300.0000 K |
+| `remove_angular`: N_f during the run | 48 instead of 45 | 45 (33 with constraints) |
+| `remove_angular`: temperature at step 0 | 238 K | 300.0000 K |
+
+Langevin runs report step 0 below the requested temperature by design: their N_f counts the
+centre of mass, which the start velocities do not carry (282.35 K without, 276.92 K with
+constraints, both as documented).
+
+For constrained Langevin the independent implementation with the corrected heat definition
+(theory.md §9.3) matches the engine's conserved energy to 5·10⁻¹⁰ (`baoab0_cons`).

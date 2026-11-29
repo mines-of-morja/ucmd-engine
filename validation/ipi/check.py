@@ -169,7 +169,12 @@ def main(ucmd, spec, work):
         de = abs(b["energy_kjmol"] / a["energy_kjmol"] - 1)
         rms = np.sqrt(np.mean(forces["engine"] ** 2))
         df = np.abs(forces["socket"] - forces["engine"]).max() / rms
-        wa, wb = (np.array(next(v for k, v in r.items() if k.startswith("virial") and isinstance(v, list))) for r in (a, b))
+        wa, wb = (
+            np.array(
+                next(v for k, v in r.items() if k.startswith("virial") and isinstance(v, list))
+            )
+            for r in (a, b)
+        )
         dw = np.abs(wb - wa).max() / np.abs(wa).max()
         print(f"  {name}: energy {de:.1e}, forces {df:.1e}, virial {dw:.1e} (relative)")
         verdict(f"single point {name}", max(de, df, dw) <= TOLERANCE)
@@ -193,7 +198,10 @@ def main(ucmd, spec, work):
             results[how] = thermo(run)
         columns = ["potential_kjmol", "kinetic_kjmol", "pressure_bar", "volume_nm3"]
         worst = {c: np.abs(results["socket"][c] - results["engine"][c]).max() for c in columns}
-        print(f"  {name}: 200 steps, max difference " + ", ".join(f"{c} {v:.1e}" for c, v in worst.items()))
+        print(
+            f"  {name}: 200 steps, max difference "
+            + ", ".join(f"{c} {v:.1e}" for c, v in worst.items())
+        )
         scale = {c: max(np.abs(results["engine"][c]).max(), 1.0) for c in columns}
         verdict(f"run {name}", all(worst[c] / scale[c] <= 1e-8 for c in columns))
 

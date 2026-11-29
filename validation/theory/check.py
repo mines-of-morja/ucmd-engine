@@ -606,10 +606,11 @@ def run_md(steps, dt, h, method, cons, thermo=None, baro=None):
             ref = x.copy()
             x = x + 0.5 * dt * v
             shake(x, v, ref, h, 0.5 * dt, cons)
-            K = kin(v)
+            along = v.copy()
+            rattle(x, along, h, cons)  # the part of v along the constraint surface
             v *= math.exp(-thermo[1] * dt)
-            work += kin(v) - K
             rattle(x, v, h, cons)
+            work += kin(v) - kin(along)
             ref = x.copy()
             x = x + 0.5 * dt * v
             shake(x, v, ref, h, 0.5 * dt, cons)
@@ -783,40 +784,39 @@ def main():
             f"   (V change {np.ptp(mine[:, 3]):.3e})"
         )
 
-    print("== suspected discrepancies")
+    print("== start temperature, degrees of freedom and Langevin bookkeeping")
+    langevin = (
+        '[velocities]\ngenerate = "maxwell-boltzmann"\ntemperature_K = 300.0\n'
+        '[thermostat]\nkind = "langevin"\ntemperature_K = 300.0\nfriction_per_ps = 5.0\n'
+    )
     for name, pkg in [("lang_flex", open_pkg), ("lang_cons", open_c)]:
-        extra = (
-            '[velocities]\ngenerate = "maxwell-boltzmann"\ntemperature_K = 300.0\n'
-            '[thermostat]\nkind = "langevin"\ntemperature_K = 300.0\nfriction_per_ps = 5.0\n'
-        )
-        run = toml(name, pkg, "direct", 20000, extra, "langevin-baoab")
+        run = toml(name, pkg, "direct", 20000, langevin, "langevin-baoab")
         ucmd("run", run)
         t = thermo_of(run)
         c = t["conserved_energy_kjmol"]
         slope = np.polyfit(t["time_ps"], c, 1)[0]
+        # Langevin keeps the centre of mass: N_f counts 3 more than the start velocities have
+        n_c = len(CONS) if name == "lang_cons" else 0
+        expected = 300 * (3 * N - 3 - n_c) / (3 * N - n_c)
         print(
-            f"  {name}: conserved slope {slope:+.1f} kJ/mol/ps over {t['time_ps'][-1]:.0f} ps; "
-            f"<T> {t['temperature_K'][2000:].mean():.0f} K; "
-            f"step-0 T {t['temperature_K'][0]:.1f} K (asked 300)"
+            f"  {name}: conserved slope {slope:+.3f} kJ/mol/ps over {t['time_ps'][-1]:.0f} ps; "
+            f"step-0 T {t['temperature_K'][0]:.2f} K (documented {expected:.2f})"
         )
-    n_cons = len(CONS)
-    pred = -n_cons * 0.5 * KB * 300 * (1 - math.exp(-2 * 5.0 * 0.0005)) / 0.0005
-    print(
-        f"  predicted slope for the constrained case, -N_c kT(1-c^2)/2 per step: "
-        f"{pred:+.1f} kJ/mol/ps"
-    )
-    extra = (
-        '[velocities]\ngenerate = "maxwell-boltzmann"\ntemperature_K = 300.0\n'
-        "[momentum]\nremove_angular = true\n"
-    )
-    run = toml("angular", open_pkg, "direct", 1, extra)
-    ucmd("run", run)
-    t = thermo_of(run)
-    nf = 2 * t["kinetic_kjmol"][0] / (KB * t["temperature_K"][0])
-    print(
-        f"  remove_angular: N_f used for T during the run = {nf:.2f} "
-        f"(3N-3 = {3 * N - 3}, 3N-6 = {3 * N - 6}); step-0 T {t['temperature_K'][0]:.2f} K"
-    )
+    velocities = '[velocities]\ngenerate = "maxwell-boltzmann"\ntemperature_K = 300.0\n'
+    angular = "[momentum]\nremove_angular = true\n"
+    for name, pkg, extra, nf_expected in [
+        ("nve_cons", open_c, velocities, 3 * N - len(CONS) - 3),
+        ("angular", open_pkg, velocities + angular, 3 * N - 6),
+        ("angular_cons", open_c, velocities + angular, 3 * N - len(CONS) - 6),
+    ]:
+        run = toml(name, pkg, "direct", 1, extra)
+        ucmd("run", run)
+        t = thermo_of(run)
+        nf = 2 * t["kinetic_kjmol"][0] / (KB * t["temperature_K"][0])
+        print(
+            f"  {name}: N_f {nf:.2f} (expected {nf_expected}); "
+            f"step-0 T {t['temperature_K'][0]:.4f} K (asked 300)"
+        )
 
 
 def check_fire():

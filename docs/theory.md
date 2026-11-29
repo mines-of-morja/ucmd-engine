@@ -3,7 +3,8 @@
 This document states, in equations, what `ucmd` computes: the model, the forces, the equations
 of motion, their discretization, and the quantities it reports.
 
-- **Describes:** ucmd-engine `main` at `dea7ebd` (2026-11-28), spec 0.1.3.
+- **Describes:** ucmd-engine branch `theory-and-fixes` (2026-11-29, from `main` at `dea7ebd`),
+  spec 0.1.3.
 - **Basis:** the source code. Where a design note or paper says something else, this document
   follows the code and says so.
 - **Normative:** conventions shared with other components are fixed by the
@@ -191,7 +192,25 @@ The virial is available only if every provider returns one.
 | `lennard-jones` | LJ only | refuses systems with bonds |
 | `harmonic-tether` | $U=\tfrac12k\sum_i\lvert\mathbf r_i-\mathbf r_i^0\rvert^2$ | non-periodic; tests |
 | `ucmd-ff` | independent implementation of the same terms | all pairs, or minimum image with classic Ewald; no PME, no tail correction, no pair overrides; $O(N^2)$ |
-| `i-pi` | external program over a socket | **does not work with real i-PI clients**, see §15.2 |
+| `i-pi` | external program over a socket | §4.4; no energy terms; not bitwise reproducible |
+
+### 4.4 External providers over the i-PI socket
+
+The engine is the i-PI server. For every evaluation it sends the cell and the positions and
+receives $U$, $\lbrace\mathbf F_i\rbrace$ and $\mathsf W$ in atomic units:
+
+$$
+\mathbf r\,[a_0]=\mathbf r\,[\mathrm{nm}]/a_0,\qquad
+U=U[E_h]\,E_hN_A,\qquad
+\mathbf F=\mathbf F[E_h/a_0]\,\frac{E_hN_A}{a_0},
+$$
+
+with $a_0$ in nm and $E_hN_A$ in kJ/mol. The cell goes out as $\mathbf h$ (lattice vectors as
+columns), row by row; the virial arrives as $\mathsf W^\top$, row by row. An isolated system
+sends zero matrices and gets no virial. A client without stress is declared with
+`virial = false`; an all-zero virial from a periodic client is otherwise refused. A closed
+connection, an unexpected answer or a timeout is an error and ends the run with an emergency
+checkpoint.
 
 ## 5. Bonded interactions
 
@@ -518,7 +537,7 @@ $$
 
 $N_\mathrm{removed}=3$ when the centre-of-mass momentum is held at zero. This is the case except
 for Langevin dynamics without periodic centre-of-mass removal, where the noise thermalizes the
-centre of mass and $N_\mathrm{removed}=0$.
+centre of mass. With `remove_angular` (non-periodic, not Langevin) 3 more are removed.
 
 All velocities are **on-step** velocities, $\mathbf v(t_n)$, at the same time as the positions.
 
@@ -613,13 +632,19 @@ $$
 v_{ia}\sim\mathcal N\big(0,\ k_BT/m_i\big).
 $$
 
-Then the centre-of-mass velocity is removed and all velocities are scaled by
-$\sqrt{T/T_\mathrm{kin}}$, where $T_\mathrm{kin}$ is computed with
-$N_f=3N-N_\mathrm{constraints}-3$ (minus 3 more with `remove_angular`). Without `[velocities]`,
-the package velocities (or zero) are used, with the centre-of-mass velocity removed.
+The start velocities are then prepared in this order:
 
-For non-periodic systems `remove_angular` also removes rigid rotation. With
-$\mathbf d_i=\mathbf r_i-\mathbf R$,
+1. the centre-of-mass velocity is removed;
+2. with `[velocities]`, they are scaled by $\sqrt{T/T_\mathrm{kin}}$;
+3. with `remove_angular`, rigid rotation is removed;
+4. with constraints, the velocity along every constraint is removed (§11.2);
+5. with `[velocities]` and step 3 or 4, they are scaled again.
+
+$T_\mathrm{kin}$ is computed with $N_f=3N-N_\mathrm{constraints}-3$, minus 3 more with
+`remove_angular`. Without `[velocities]`, the package velocities (or zero) are used and not
+scaled.
+
+Rotation removal (non-periodic systems only): with $\mathbf d_i=\mathbf r_i-\mathbf R$,
 
 $$
 \mathbf L=\sum_im_i\,\mathbf d_i\times\mathbf v_i,\quad
@@ -628,18 +653,16 @@ $$
 \mathbf v_i\leftarrow\mathbf v_i-\boldsymbol\omega\times\mathbf d_i .
 $$
 
-Nothing is removed if $\det\mathsf I$ vanishes (e.g. linear arrangements).
+Rigid rotation lies along the constraint surface and constraint impulses carry no momentum, so
+steps 1, 3 and 4 do not undo each other. Atoms all on one line have only two rotational degrees
+of freedom; `remove_angular` is refused for them.
 
-With constraints, positions and then velocities are projected onto the constraints before the
-first step (§11).
+The run counts $N_\mathrm{removed}=3$ more with `remove_angular`, except for Langevin dynamics,
+whose noise brings the rotation back.
 
-The temperature reported at step 0 therefore equals the requested $T$ only without constraints,
-without `remove_angular`, and when the run holds the centre-of-mass momentum at zero:
-
-- rotation removal and constraint projection act **after** the scaling and remove kinetic
-  energy (§15.2);
-- for Langevin dynamics without periodic centre-of-mass removal the run counts 3 more degrees of
-  freedom, so step 0 reads $T\,(3N-3)/3N$ in the unconstrained case.
+The temperature reported at step 0 equals the requested $T$ except for Langevin dynamics, where
+the run's $N_f$ is larger than that of the start: without periodic centre-of-mass removal it
+counts the centre of mass (3 more), and with `remove_angular` the rotation (3 more).
 
 ## 9. Thermostats
 
@@ -725,6 +748,16 @@ $c=e^{-\gamma\Delta t}$ and $\mathbf R_i$ three independent standard normal numb
 $$
 \mathbf v_i\leftarrow c\,\mathbf v_i+\sqrt{(1-c^2)\frac{k_BT}{m_i}}\;\mathbf R_i .
 $$
+
+With constraints, R follows O. The heat taken up in O is then the change of the kinetic energy
+**along the constraint surface**,
+
+$$
+\Delta K_\mathrm O=K\big(\mathcal R\,\mathbf v_\mathrm{after\ O}\big)-K\big(\mathcal R\,\mathbf v_\mathrm{before\ O}\big),
+$$
+
+where $\mathcal R$ is the velocity projection of §11.2. The noise along the constraints is
+removed again and is not heat. Without constraints $\mathcal R$ is the identity.
 
 `langevin` requires the integrator `langevin-baoab` and vice versa.
 
@@ -840,7 +873,7 @@ U_\mathrm{bath}&\text{Nosé–Hoover chain}\\
 $$
 
 - $\Delta K_\mathrm O$ is the change of kinetic energy made by one application of the
-  thermostat.
+  thermostat (for constrained Langevin dynamics, §9.3).
 - $W_\mathrm{baro}$ accumulates, for every barostat move,
   $\Delta K+P_0\,\Delta V+\Delta U$.
 - $\Delta U$ of the move is estimated by the trapezoid rule from the virial conjugate to the
@@ -855,8 +888,6 @@ A one-sided estimate drifts strongly for molecules with stiff bonds. With the LJ
 $H$ cannot be exactly conserved at changing volume, because
 $\mathrm{tr}\,\mathsf W_\mathrm{tail}/3V$ is not $-\mathrm dU_\mathrm{tail}/\mathrm dV$ for a
 truncated potential.
-
-For constrained Langevin dynamics this quantity drifts (§15.2).
 
 ## 13. Energy minimization
 
@@ -944,25 +975,21 @@ $\Delta\mathcal W=\Delta U+P_0\,\Delta V-N_\mathrm{mol}k_BT\ln(V'/V)$.
 - On-step atomic pressure of flexible molecules is biased low (§7.3).
 - A truncated LJ potential is discontinuous at $r_c$.
 
-**Discrepancies in the current code**
+**Open points in the code**
 
-- **i-PI provider.** The server waits for the client to speak first, whereas in the i-PI
-  protocol the server asks. A real client times out. The review of 2026-11-21 also found the
-  cell and the virial sent or read untransposed, relative to
-  [ADR 0007](https://github.com/mines-of-morja/UnitcellMD/blob/main/docs/decisions/0007-ipi-wire-conventions.md).
-  Do not use it.
-- **Conserved quantity of constrained Langevin dynamics.** $\Delta K_\mathrm O$ is recorded
-  before R removes the noise along the constraints. The removed energy stays booked as heat, so
-  $H$ drifts at the rate $-N_\mathrm{constraints}\,k_BT\,(1-c^2)/2$ per step. This affects the
-  monitored column only, not the trajectory. Measured: −149.1 kJ mol⁻¹ ps⁻¹, predicted −149.3
-  (12 constraints, 300 K, $\gamma$ = 5 ps⁻¹, 0.5 fs).
-- **Initial temperature with constraints.** Velocities are scaled to $T$ before the constraint
-  projection, which then removes kinetic energy. On average the run starts at
-  $T\,(3N-3-N_\mathrm{constraints})/(3N-3)$. Measured: 224 K for 300 K requested (17 atoms,
-  12 constraints). The thermostat corrects it during equilibration; an NVE run keeps it.
-- **`remove_angular`** (non-periodic). $N_f$ is reduced by 3 for the initial scaling but not
-  during the run, so the reported temperature and the thermostat target use 3 degrees of freedom
-  too many. Rotation is also removed after the scaling.
+- The engine does not call a provider's `finalize()` at the end of a run, although the spec
+  says so. The i-PI provider sends `EXIT` when it is dropped.
+- The i-PI provider was tested with ASE only.
+
+**Corrected on 2026-11-29** (present in `main` at `dea7ebd`; they affect results made with that
+version)
+
+| Was | Effect |
+|---|---|
+| constrained Langevin booked noise that R removes as heat | `conserved_energy` drifted by $-N_\mathrm{constraints}\,k_BT(1-c^2)/2$ per step; trajectories were correct |
+| velocities were scaled before the constraint projection | constrained runs started at $T(3N-3-N_\mathrm{constraints})/(3N-3)$ on average |
+| `remove_angular` was not counted during the run | temperature and thermostat target used 3 degrees of freedom too many |
+| the i-PI provider did not speak the protocol | no real client could connect |
 
 **Not implemented**
 
@@ -976,6 +1003,7 @@ Anisotropic pressure coupling, multiple time stepping, QM/MM, polarizable models
 | Liquid argon NVE against OpenMM and Rahman 1964 | all criteria pass | [argon](../validation/argon/REPORT.md) |
 | Argon density under C-rescale against Monte Carlo barostat | −0.15 % (1.0 combined standard errors) | [npt-argon](../validation/npt-argon/REPORT.md) |
 | GPU against CPU, single point and NVE | pass in double precision | [e37-openmm](../validation/e37-openmm/REPORT.md) |
+| ASE Lennard-Jones over i-PI against the engine's | forces to 4·10⁻¹³; trajectories agree | [ipi](../validation/ipi/REPORT.md) |
 
 Every provider also passes finite-difference tests of forces and strain virial
 ([testkit.rs](../crates/ucmd-force/src/testkit.rs)).
@@ -1014,6 +1042,7 @@ its short trajectories and minimization to the printed precision.
 | §9 | [thermostat.rs](../crates/ucmd-md/src/thermostat.rs) |
 | §10 | [barostat.rs](../crates/ucmd-md/src/barostat.rs), [dynamics.rs](../crates/ucmd-md/src/dynamics.rs) |
 | §11 | [constraints.rs](../crates/ucmd-md/src/constraints.rs) |
+| §4.4 | [ucmd-providers-ipi](../crates/ucmd-providers-ipi/src/lib.rs) |
 | §13 | [minimize.rs](../crates/ucmd-md/src/minimize.rs) |
 | §14 | [random.rs](../crates/ucmd-md/src/random.rs), [runner.rs](../crates/ucmd-cli/src/runner.rs) |
 | §15.1 | [bridge](../bridge/src/ucmd_bridge/) |
