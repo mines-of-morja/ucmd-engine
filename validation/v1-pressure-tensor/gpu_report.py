@@ -94,8 +94,8 @@ def part_b(out: Path) -> dict:
         rows = []
         for m in (2, 3, 4, 5, 6, 8):
             sub = running(s_all[:, ::m], dt0 * m, float(vol.mean()), T, round(lag_ps / (dt0 * m)) + 1)
-            at = lags[::m][: sub.size]
-            ref = base[::m][: sub.size]
+            k = min(sub.size, lags[::m].size)
+            sub, at, ref = sub[:k], lags[::m][:k], base[::m][:k]
             sel = at >= 0.5
             rel = float(np.max(np.abs(sub[sel] - ref[sel]) / np.abs(ref[sel])))
             rows.append({"interval_fs": m * dt0 * 1000, "max_rel_diff_lag_0.5_2ps": rel,
@@ -106,7 +106,9 @@ def part_b(out: Path) -> dict:
 
 
 def part_c(out: Path) -> dict:
-    d = out / "run_water_gk/out"
+    d = out / "run_water_gk_double/out"  # the double-precision run (run_water_gk.sh); else job 5487's
+    if not (d / "thermo.tsv").is_file():
+        d = out / "run_water_gk/out"
     f = d / "thermo.tsv"
     if not f.is_file():
         return {}
@@ -116,7 +118,7 @@ def part_c(out: Path) -> dict:
     keep = t >= 200.0
     dt = float(np.median(np.diff(t)))
     v = float(vol.mean())
-    res = {"analysed_ps": float(t[keep][-1] - t[keep][0]) if keep.any() else 0.0, "dt_ps": dt}
+    res = {"run": d.parent.name, "analysed_ps": float(t[keep][-1] - t[keep][0]) if keep.any() else 0.0, "dt_ps": dt}
     if res["analysed_ps"] < 500:
         return res
     atomic = shear(*(x[keep] for x in p))

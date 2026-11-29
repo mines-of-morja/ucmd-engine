@@ -522,10 +522,10 @@ def run(args: argparse.Namespace) -> int:
         need_traj = bool(every["trajectory"]) and s % every["trajectory"] == 0
         need_p = probe is not None and bool(pressure_every) and s % pressure_every == 0
         need_t = tensor_probe is not None and bool(every["thermo"]) and s % every["thermo"] == 0
-        need_pos = (
-            need_traj or need_p or need_t
-            or s % track_every_steps(plan.dt_ps, s * plan.dt_ps) == 0
-        )  # fmt: skip
+        # the identity tracker on the rows it had before the tensor: on tensor-only rows it would
+        # cost about 3 ms per read of the 1 M box (V-1), and reading more often adds nothing
+        need_track = need_traj or need_p or s % track_every_steps(plan.dt_ps, s * plan.dt_ps) == 0
+        need_pos = need_track or need_t
         state = context.getState(
             getEnergy=True, getPositions=need_pos,
             getVelocities=need_p or need_t or (need_traj and "velocity" in vectors),
@@ -579,7 +579,7 @@ def run(args: argparse.Namespace) -> int:
             raise ModelError(f"non-finite energy at step {s}")
         if thermo and every["thermo"] and s % every["thermo"] == 0:
             thermo.write(row)
-        if need_pos:
+        if need_track:
             raw = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
             positions = tracker.update(np.asarray(raw))  # canonical order (invariant 4)
             if need_traj:
