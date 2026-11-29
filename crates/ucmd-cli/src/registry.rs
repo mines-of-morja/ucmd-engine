@@ -62,7 +62,7 @@ pub fn make_provider(table: &toml::Table, initial: &State) -> Result<Box<dyn For
                 .context("[[providers]] kind = \"lennard-jones\"")?;
             Ok(Box::new(LennardJones::new(config)))
         }
-        "i-pi" | "ipi" => {
+        "i-pi" | "ipi" | "ipi-socket" => {
             let config: IpiProviderConfig =
                 value.try_into().context("[[providers]] kind = \"i-pi\"")?;
             Ok(Box::new(IpiProvider::new(config)))

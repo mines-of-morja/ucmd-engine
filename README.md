@@ -100,6 +100,23 @@ ucmd-ff agrees with the engine's provider and with OpenMM:
 
 Its pair loops are O(N²), so it is meant for checks and small systems, not production speed.
 
+## External force programs (i-PI)
+
+The engine is an i-PI server; the client, for example ASE's `SocketClient`, supplies energy,
+forces and virial (`validation/ipi`):
+
+```toml
+[[providers]]
+kind = "i-pi"
+socket = "/tmp/ipi_mycalc"   # ASE: SocketClient(unixsocket="mycalc"); or host and port
+timeout_ms = 600000          # for the connection and for each answer, one evaluation included
+# virial = false             # a client without stress: no pressure, no barostat
+```
+
+Start `ucmd run`, then the client: the engine waits `timeout_ms` for it. Periodic ASE clients
+need `use_stress=True` (their default). For round-off agreement set ASE to CODATA 2018 with the
+bohr and hartree of spec/units.md §2 (ADR 0007).
+
 ## Build and test
 
 ```sh
