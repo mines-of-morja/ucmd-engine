@@ -8,7 +8,7 @@
   production (25 000 × 4 fs) from the identical state in ucmd and in OpenMM 8.6.1 (Reference platform, `VerletIntegrator`).
 - Statistics: block averages (10 blocks); g(r) from every second stored frame; D from the COM-corrected MSD, fit 5–40 ps.
 
-Re-run on 2026-11-27 for the merge of all engine branches into `main`: every criterion passes. The numbers of the first run (2026-11-12, E1) are in the git history of this file; the equilibrated state differs between the two runs.
+Re-run on 2026-12-04 (queue job j20261204-133909-d9fb) for the merge of `theory-and-fixes` and `v1-bridge-pressure-tensor` into `main`: every criterion passes, and the numbers are identical to the 2026-11-27 re-run (same seeds). The numbers of the first run (2026-11-12, E1) are in the git history of this file; the equilibrated state differs from that run.
 
 | Quantity | ucmd | OpenMM | Pass | Criterion |
 |---|---|---|---|---|
@@ -21,4 +21,4 @@ Re-run on 2026-11-27 for the merge of all engine branches into `main`: every cri
 | D vs Rahman 1964 (2.43) | 2.342 | 2.43 | ✅ | within 20 % (different cutoff, finite size) |
 | energy drift (kT/ns/DOF) | -9.77e-05 | -1.43e-04 | ✅ | |ucmd| ≤ 1.5 × max(|OpenMM|, 1e-4) |
 
-Wall time of the 100 ps production (one core): ucmd 54 s, OpenMM Reference 334 s.
+Wall time of the 100 ps production (one core): ucmd 42 s, OpenMM Reference 261 s.
