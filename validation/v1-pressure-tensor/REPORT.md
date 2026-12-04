@@ -126,7 +126,16 @@ subsampled running integral from the 1 fs one, over lags 0.5–2 ps:
   - NVT 300.2 K at 1.012 g/cm³, Nosé–Hoover τ 1 ps, 1 fs, 1.5 ns, tensor every 4 fs, with the side file.
   - **Pass:** |η − 0.75| ≤ 2√(σ² + 0.01²) and |η − 0.768| ≤ 2√(σ² + 0.015²).
   - **The atomic tensor is kept** if the molecular η agrees within 2σ and the half-step correction moves η by less than 3 %.
-  - **Result: pending** (`out/gpu_report.json`, part C: `pass_wu`, `pass_cpu`, `keep_atomic`).
+  - **Result: pass.** Jobs 030b (stopped at the time limit after step 1 231 152) and 0a22 (continued from the checkpoint to step 1 500 000)
+    completed the run; the judgement printed by `gpu_report.py` is in the queue log `queue/logs/j20261129-084441-0a22.log`:
+    1300 ps analysed, 4 fs sampling, η (atomic tensor) = 0.661 ± 0.067 mPa s, molecular tensor 0.656 ± 0.067, half-step kinetic
+    0.656 ± 0.067; `pass_wu` true (|0.661 − 0.75| = 0.089 ≤ 0.136), `pass_cpu` true (|0.661 − 0.768| = 0.107 ≤ 0.138),
+    `keep_atomic` true (molecular − atomic = −0.004 mPa s, half-step correction −0.6 %).
+  - **Record of a loss (2026-12-04):** the raw output of this run (`out/run_water_gk_double`, `out/gpu_report.json`) lived in the
+    worktree `ucmd-engine-visc`, which the agent removed after merging the branch; `git worktree remove` deleted the ignored `out/`
+    folder. The numbers above are the ones the job printed into its log; the trajectory and tensor files are gone. Re-running
+    needs two GPU jobs of about 2 h (`run_water_gk.sh`, 1.5 ns, HIP double) and is not planned, since the result is a pass with its
+    judgement preserved. Lesson: do not remove a worktree before copying its ignored output.
 - **Temperature offset:** the slow modes of water sit 6.1 K warm at 1 fs (V-3, ADR 0020). Wu's 1 fs run and our CPU run carry
   the same offset.
 
