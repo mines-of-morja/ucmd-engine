@@ -24,11 +24,11 @@ use ucmd_force::{EvalRequest, ForceProvider, ForceResult, Guarded, Observer};
 use ucmd_io::{
     MachineProfile, Package, RunConfig, SpecError, ThermostatSection, load_run_config, read_package,
 };
-use ucmd_md::kinetics::{degrees_of_freedom, remove_angular_momentum, remove_com_velocity};
+use ucmd_md::kinetics::{degrees_of_freedom, remove_com_velocity};
 use ucmd_md::random::{
     STREAM_BAROSTAT, STREAM_CONFORMANCE, STREAM_THERMOSTAT, STREAM_VELOCITIES, stream,
 };
-use ucmd_md::velocities::maxwell_boltzmann;
+use ucmd_md::velocities::{maxwell_boltzmann, prepare_start_velocities};
 use ucmd_md::{
     CRescale, CRescaleConfig, Csvr, Dynamics, DynamicsConfig, Langevin, NoseHooverChain, Thermostat,
 };
@@ -354,7 +354,7 @@ fn minimize(run_toml: &Path, out: &Path, max_force: f64, max_steps: u64) -> Resu
     Ok(())
 }
 
-fn initial_state(s: &Setup, dof: f64) -> State {
+fn initial_state(s: &Setup, dof: f64) -> Result<State> {
     let mut state = s.package.state.clone();
     let masses = s.package.system.masses();
     if let Some(v) = &s.config.velocities {
@@ -368,11 +368,19 @@ fn initial_state(s: &Setup, dof: f64) -> State {
     } else {
         remove_com_velocity(&mut state.velocities, masses);
     }
-    if s.config.momentum.as_ref().is_some_and(|m| m.remove_angular) {
-        let positions = state.positions.clone();
-        remove_angular_momentum(&positions, &mut state.velocities, masses);
-    }
-    state
+    // after the draw: rotation and the velocities along constraints are removed, and generated
+    // velocities are scaled again, with the degrees of freedom that are left
+    prepare_start_velocities(
+        &state.positions,
+        &mut state.velocities,
+        masses,
+        state.cell.as_ref(),
+        &ucmd_md::Constraints::from_system(&s.package.system),
+        s.config.momentum.as_ref().is_some_and(|m| m.remove_angular),
+        s.config.velocities.as_ref().map(|v| (v.temperature_k, dof)),
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    Ok(state)
 }
 
 fn observers(
@@ -610,7 +618,7 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
     );
     let state = match &checkpoint {
         Some(c) => c.state.clone(),
-        None => initial_state(&s, dof),
+        None => initial_state(&s, dof)?,
     };
     let thermostat: Option<Box<dyn Thermostat>> = match &s.config.thermostat {
         None => None,
@@ -700,6 +708,8 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
         dt_ps: s.config.run.timestep_fs * PS_PER_FS,
         remove_com_every,
         com_removed: !(langevin && remove_com_every == 0),
+        // Langevin noise thermalizes the rotation too, and nothing removes it again
+        angular_removed: removed_angular && !langevin,
         energy_every_step: false,
         virial_every_step: false,
     };
