@@ -1175,4 +1175,108 @@ mod tests {
                 .is_err()
         );
     }
+
+    /// FNV-1a over the bits of energy, terms, forces and virial: a fingerprint of a result.
+    fn fingerprint(out: &ForceResult) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |x: f64| {
+            for b in x.to_bits().to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        eat(out.energy.unwrap());
+        for (_, e) in &out.energy_terms {
+            eat(*e);
+        }
+        for f in &out.forces {
+            f.to_array().map(&mut eat);
+        }
+        out.virial.unwrap().to_cols_array().map(&mut eat);
+        h
+    }
+
+    /// POL-D3e: packages without Drude particles and without a species ε scale give bitwise the
+    /// results of the engine before Drude support (commit a91ed6b). The fingerprints were
+    /// recorded with that commit; any change to the order of the floating-point operations of
+    /// the Drude-free path shows up here. (x86-64; libm is pure Rust, the sums are ordered.)
+    #[test]
+    fn drude_free_results_are_bitwise_those_before_drude_support() {
+        use crate::forcefield::ForceField as FfProvider;
+        use crate::test_util::{chain_molecule, test_forcefield};
+        use ucmd_core::{AtomType, PairOverride};
+        let triclinic = Cell::new(
+            [[2.4, 0.0, 0.0], [0.5, 2.3, 0.0], [-0.3, 0.4, 2.2]],
+            [true; 3],
+        )
+        .unwrap();
+        let mut got = Vec::new();
+        let mut eval = |p: &mut dyn ForceProvider, x: &[Vec3], cell: Option<&Cell>| {
+            let mut out = ForceResult::default();
+            p.evaluate(x, cell, &EvalRequest::everything(), &mut out)
+                .unwrap();
+            got.push(fingerprint(&out));
+        };
+        // 1. direct Coulomb, non-periodic
+        let system = system_of(vec![all_forms_molecule()], &[(0, 3)], [false; 3]);
+        let x = positions_for(&system, 5);
+        eval(&mut provider(&system, NonbondedConfig::default()), &x, None);
+        // 2. Ewald, triclinic, potential shift and tail correction
+        let system = system_of(vec![all_forms_molecule()], &[(0, 2)], [true; 3]);
+        let x = positions_for(&system, 9);
+        let ewald = NonbondedConfig {
+            cutoff_nm: Some(0.8),
+            coulomb: Some(CoulombMethod::Ewald),
+            ewald_tolerance: 1e-6,
+            ewald_kmax: Some([14, 14, 14]),
+            lj_cutoff_mode: CutoffMode::PotentialShift,
+            dispersion_correction: true,
+            ..NonbondedConfig::default()
+        };
+        eval(&mut provider(&system, ewald), &x, Some(&triclinic));
+        // 3. PME, triclinic; bonded and nonbonded together
+        let pme = NonbondedConfig {
+            cutoff_nm: Some(0.8),
+            coulomb: Some(CoulombMethod::Pme),
+            pme_grid: Some([24, 24, 24]),
+            dispersion_correction: true,
+            ..NonbondedConfig::default()
+        };
+        let mut ff = FfProvider::new("force-field", pme);
+        ff.initialize(&system).unwrap();
+        eval(&mut ff, &x, Some(&triclinic));
+        // 4. 512 ions with PME and the default grid rule (several pair chunks)
+        let (system, x, cell) = ion_pairs(true);
+        let config = NonbondedConfig {
+            cutoff_nm: Some(0.9),
+            dispersion_correction: true,
+            ..NonbondedConfig::default()
+        };
+        eval(&mut provider(&system, config), &x, Some(&cell));
+        // 5. a pair override (spec 0.1.2)
+        let mut chain = chain_molecule(4);
+        chain.atoms[3].atom_type = Some(1);
+        let mut ff = test_forcefield();
+        ff.atom_types.push(AtomType {
+            name: "D".into(),
+            sigma_nm: 0.3,
+            epsilon_kjmol: 0.4,
+        });
+        ff.pair_overrides.push(PairOverride {
+            types: [0, 1],
+            sigma_nm: 0.3,
+            epsilon_kjmol: 0.5,
+        });
+        let system = System::new("chain", vec![chain], &[(0, 5)], Some(ff), [false; 3]).unwrap();
+        let x = positions_for(&system, 3);
+        eval(&mut provider(&system, NonbondedConfig::default()), &x, None);
+        let expected: [u64; 5] = [
+            0x8512_16d4_955a_0358,
+            0xe0b1_489f_cb28_2e7f,
+            0xd14b_6a94_c9e6_5f05,
+            0x002f_91eb_9e6e_a472,
+            0x30d9_1faf_c418_b842,
+        ];
+        assert_eq!(got, expected, "fingerprints {got:#x?}");
+    }
 }
