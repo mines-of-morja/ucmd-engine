@@ -25,6 +25,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit
 
+from .constants import BAR_PER_KJMOL_NM3
 from .model import ModelError
 
 
@@ -57,7 +58,6 @@ class PressureProbe:
 
 # -- the pressure tensor (spec 0.1.1) -------------------------------------------------------------
 
-BAR_PER_KJMOL_NM3 = 1e25 / 6.02214076e23  # CODATA 2018 (Avogadro exact)
 # The strains of the six finite differences, (a, b): r_b → r_b + ε r_a (units.md §4). The diagonal
 # and the lower components keep OpenMM's reduced (lower-triangular) cell lower-triangular.
 STRAINS = ((0, 0), (1, 1), (2, 2), (1, 0), (2, 0), (2, 1))

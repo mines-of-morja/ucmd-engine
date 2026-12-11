@@ -33,6 +33,28 @@ Then `ucmd run run.toml` works as usual, from the shell, the study driver or the
    molecules (pilot of 2026-11-20); `identity.py` tracks the molecules every 250 steps and
    undoes it. An ambiguous match stops the run (see `validation/e37-identity`).
 
+## Drude particles (POL-D3, spec 0.2.0)
+
+A package with Drude sites (OPLS&Pol form) runs with `src/ucmd_bridge/drude.py`; its docstring
+defines every term and the exclusions. In short:
+
+- **Particles:** cores at the canonical indices, then the Drude particles. Outputs hold cores only;
+  the force on an atom is that on its core and Drude particle together.
+- **Forces:** springs (`DrudeForce`, without its own screened pairs), PME over all charges, a
+  CustomNonbondedForce for Thole on every Drude pair and the Li⁺ damping, a CustomBondForce for
+  Thole on the excluded and 1-4 pairs, `lj_species_scale` on the LJ, its 1-4 pairs and its tail.
+- **Dynamics:** `DrudeNoseHooverIntegrator` from `[thermostat]` (nose-hoover-chain) and `[drude]`
+  (`temperature_K`, `tau_ps`), or NVE without a thermostat. A fresh run first relaxes the Drude
+  particles with the atoms fixed.
+- **Always checked against the CPU engine:** start a Drude run with `ucmd run`, which writes the
+  reference single point with the Drude particles in it (extended order). Without one the bridge
+  refuses the run; nothing in `run.toml` can switch that off.
+- **Refused:** `max_distance_nm` (OpenMM does not count wall events; its silent default wall is
+  switched off), Langevin and CSVR, constraints, the pressure tensor, a Thole cutoff beyond
+  `cutoff_nm`.
+
+Evidence: `validation/pol-d3-drude/REPORT.md`.
+
 ## Repairing trajectories written before the identity fix
 
 GPU trajectories written before 2026-11-20 can contain exchanged molecule labels. Collective

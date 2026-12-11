@@ -21,7 +21,7 @@ import math
 
 import openmm as mm
 
-BOLTZMANN_KJMOL_K = 1.380649e-23 * 6.02214076e23 / 1000.0  # CODATA 2018, exact
+from .constants import BOLTZMANN_KJMOL_K
 
 
 def suzuki_yoshida5() -> list[float]:

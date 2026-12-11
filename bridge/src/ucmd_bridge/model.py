@@ -7,6 +7,9 @@ potential shift, optional tail correction counted as the engine counts it), Coul
 scaled 1-4 pairs without cutoff.
 PME uses the engine's α and grid (OpenMM's tolerance rules, computed here explicitly so that the
 GPU platform cannot choose a different grid).
+
+Spec 0.2 (proposal): Drude particles, Thole screening of all Drude pairs, Tang–Toennies damping
+of the Li⁺ core and K_LJ; see `drude.py`. Without them the System is the one built before.
 """
 
 from __future__ import annotations
@@ -17,7 +20,16 @@ from dataclasses import dataclass
 import numpy as np
 import openmm as mm
 
+from .drude import (
+    drude_description,
+    drude_forces,
+    excluded_particle_pairs,
+    particle_charges,
+    particles_of_atoms,
+)
 from .package import Topology
+
+DRUDE_LJ_KEY = ("drude",)  # LJ class of the Drude particles (σ 1, ε 0: no LJ)
 
 
 class ModelError(ValueError):
@@ -119,10 +131,16 @@ def tail_weights(top: Topology) -> tuple[list[int], list[float], float]:
     type's pairs may differ from another's with the same σ and ε, and OpenMM groups the particles
     by their per-particle parameters, which are then the types."""
     if top.pairs is not None:
-        keys = [(int(t), 0.0) for t in top.pairs.type_index]
+        keys: list[tuple] = [(int(t), 0.0) for t in top.pairs.type_index]
     else:
         keys = list(zip(top.sigma_nm.tolist(), top.epsilon_kjmol.tolist(), strict=True))
-    index: dict[tuple[float, float], int] = {}
+    if top.species_scale is not None:  # K_LJ: a class is also one species row
+        keys = [(*k, int(g)) for k, g in zip(keys, top.species_scale.group, strict=True)]
+    if top.drude is not None:
+        # Drude particles: one more class without LJ; N counts every particle of the force
+        # (OpenMM's normalization), the integrand of their class pairs is zero
+        keys += [DRUDE_LJ_KEY] * len(top.drude.atom)
+    index: dict[tuple, int] = {}
     cls = [index.setdefault(k, len(index)) for k in keys]
     counts = [0] * len(index)
     for c in cls:
@@ -142,6 +160,8 @@ def _lj_force(top: Topology, shift: str, tail: bool) -> mm.CustomNonbondedForce:
     `tail_weights`; inside the cutoff the factor is exactly 1.
     """
     energy = f"4*eps*((sig/r)^12-(sig/r)^6){shift}"
+    if top.species_scale is not None:  # K_LJ on ε, shift included
+        energy = f"kscale(g1, g2)*({energy})"
     if tail:
         energy = f"({energy})*(1 + step(r - rc)*(w - 1)); w = select(delta(cls1 - cls2), wd1, wo)"
     if top.pairs is None:
@@ -156,16 +176,31 @@ def _lj_force(top: Topology, shift: str, tail: bool) -> mm.CustomNonbondedForce:
         values = [
             [float(sg), float(ep)] for sg, ep in zip(top.sigma_nm, top.epsilon_kjmol, strict=True)
         ]
+        extra = [1.0, 0.0]  # a Drude particle: σ 1 nm, ε 0
     else:
         n = len(top.pairs.sigma_nm)
+        sig_t, eps_t = top.pairs.sigma_nm, top.pairs.epsilon_kjmol
+        if top.drude is not None:  # one more row: the Drude particles, σ 1 nm, ε 0
+            sig_t = np.pad(sig_t, ((0, 1), (0, 1)), constant_values=1.0)
+            eps_t = np.pad(eps_t, ((0, 1), (0, 1)), constant_values=0.0)
+            n += 1
         lj = mm.CustomNonbondedForce(f"{energy}; sig=sigt(t1, t2); eps=epst(t1, t2)")
         # Discrete2DFunction values run with the first index fastest; the tables are symmetric.
-        sig = top.pairs.sigma_nm.T.ravel().tolist()
-        eps = top.pairs.epsilon_kjmol.T.ravel().tolist()
-        lj.addTabulatedFunction("sigt", mm.Discrete2DFunction(n, n, sig))
-        lj.addTabulatedFunction("epst", mm.Discrete2DFunction(n, n, eps))
+        lj.addTabulatedFunction("sigt", mm.Discrete2DFunction(n, n, sig_t.T.ravel().tolist()))
+        lj.addTabulatedFunction("epst", mm.Discrete2DFunction(n, n, eps_t.T.ravel().tolist()))
         lj.addPerParticleParameter("t")
         values = [[float(t)] for t in top.pairs.type_index]
+        extra = [float(n - 1)]
+    if top.drude is not None:
+        values += [list(extra) for _ in top.drude.atom]
+    if top.species_scale is not None:
+        k = top.species_scale.k
+        lj.addTabulatedFunction(
+            "kscale", mm.Discrete2DFunction(len(k), len(k), k.T.ravel().tolist())
+        )
+        lj.addPerParticleParameter("g")
+        groups = [*top.species_scale.group.tolist(), *([0] * (len(values) - top.n_atoms))]
+        values = [[*v, float(g)] for v, g in zip(values, groups, strict=True)]
     if tail:
         lj.addPerParticleParameter("cls")
         lj.addPerParticleParameter("wd")
@@ -187,6 +222,8 @@ def tail_virial_v(top: Topology, s: NonbondedSettings) -> float:
     with g(r_c) = 1. Types with the same σ and ε are merged; the sum does not change."""
     if not (s.dispersion_correction and s.cutoff_nm):
         return 0.0
+    if top.drude is not None or top.species_scale is not None:
+        raise ModelError("the virial-route LJ tail with Drude sites or K_LJ is not implemented")
     if top.pairs is not None:
         index = np.asarray(top.pairs.type_index)
         types = sorted(set(index.tolist()))
@@ -225,8 +262,15 @@ def build_system(
     if periodic and s.coulomb not in (None, "pme"):
         raise ModelError(f"coulomb = {s.coulomb!r} for a periodic package; use pme")
     system = mm.System()
-    for mass in top.masses_amu:
+    masses = np.array(top.masses_amu, dtype=float)
+    if top.drude is not None:  # the core moves with m − m_D, the Drude particle with m_D
+        masses[top.drude.atom] -= top.drude.mass_amu
+    for mass in masses:
         system.addParticle(float(mass))
+    if top.drude is not None:
+        for mass in top.drude.mass_amu:
+            system.addParticle(float(mass))
+    parts = particles_of_atoms(top)
     if periodic:
         system.setDefaultPeriodicBoxVectors(*(mm.Vec3(*row) for row in top.cell_nm))
     for i, j, length in top.constraints:
@@ -256,13 +300,23 @@ def build_system(
         harmonic.addTorsion(i, j, k, m, [xi0, kk])
 
     coulomb = mm.NonbondedForce()
-    for q in top.charges_e:
+    charges = particle_charges(top)
+    for q in charges:
         coulomb.addParticle(float(q), 1.0, 0.0)
+    # every particle of an excluded (1-4) atom pair is excluded (scaled) as the atoms are: the
+    # Drude particle inherits its core's exclusions (OPLS&Pol's LAMMPS `fix drude`)
     for i, j in top.excluded:
-        coulomb.addException(i, j, 0.0, 1.0, 0.0)
+        for a in parts[i]:
+            for b in parts[j]:
+                coulomb.addException(a, b, 0.0, 1.0, 0.0)
     for i, j in top.pairs14:
-        qq = top.scale_14_coulomb * top.charges_e[i] * top.charges_e[j]
-        coulomb.addException(i, j, float(qq), 1.0, 0.0)
+        for a in parts[i]:
+            for b in parts[j]:
+                qq = top.scale_14_coulomb * charges[a] * charges[b]
+                coulomb.addException(a, b, float(qq), 1.0, 0.0)
+    if top.drude is not None:  # a core and its own Drude particle: the spring only
+        for i in top.drude.atom:
+            coulomb.addException(int(parts[i][0]), int(parts[i][1]), 0.0, 1.0, 0.0)
     shift = " - 4*eps*((sig/rc)^12-(sig/rc)^6)" if s.lj_cutoff_mode == "potential-shift" else ""
     if s.dispersion_correction and not periodic:
         raise ModelError("the tail correction needs a periodic package")
@@ -271,8 +325,8 @@ def build_system(
         # potential shift: continuous at r_c, the same forces (a constant inside the cutoff)
         shift = " - 4*eps*((sig/rc)^12-(sig/rc)^6)"
     lj = _lj_force(top, shift, tail)
-    for i, j in (*top.excluded, *top.pairs14):
-        lj.addExclusion(i, j)
+    for a, b in excluded_particle_pairs(top, parts):
+        lj.addExclusion(a, b)
     lj.setUseLongRangeCorrection(tail)
     info: dict = {"coulomb": "direct"}
     if periodic:
@@ -293,10 +347,17 @@ def build_system(
     lj14 = mm.CustomBondForce("4*eps*((sig/r)^12-(sig/r)^6)")
     lj14.addPerBondParameter("sig")
     lj14.addPerBondParameter("eps")
+    scale = top.species_scale
     for i, j in top.pairs14:
         sigma, epsilon = _mix(top, i, j)
+        if scale is not None:  # K_LJ on every LJ pair of the two species, 1-4 included
+            epsilon *= float(scale.k[scale.group[i], scale.group[j]])
         lj14.addBond(i, j, [sigma, top.scale_14_lj * epsilon])
     lj14.setUsesPeriodicBoundaryConditions(periodic)
     for force in (bonds, angles, dihedrals, rb, impropers, harmonic, coulomb, lj, lj14):
         system.addForce(force)
+    if top.drude is not None:
+        for force in drude_forces(top, parts, s.cutoff_nm if periodic else None):
+            system.addForce(force)
+        info["drude"] = drude_description(top)
     return system, info

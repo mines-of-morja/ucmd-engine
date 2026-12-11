@@ -25,6 +25,14 @@
   under six affine strains in a third context that never steps (pressure.py, TensorProbe), and
   `pressure_bar` is its trace / 3 there, as the spec requires. The molecular pressure then goes
   only to `pressure_molecular_bar`. Systems with constraints are refused (E_UNSUPPORTED).
+- **Drude particles (spec 0.2.0, POL-D3):** the model of `drude.py` with OpenMM's
+  DrudeNoseHooverIntegrator (dual Nosé–Hoover, run.toml `[drude]`), or velocity Verlet without a
+  thermostat. The hard wall is off: OpenMM reflects Drude particles without reporting it, and the
+  spec refuses a wall that is not counted. A fresh run starts with the Drude particles relaxed
+  in the field of the atoms (drude.relax_drudes: from the cores, the Drude thermostat diverges
+  in a large system). The conformance check needs a reference single point
+  in the extended order (atoms, then Drude particles), as `ucmd run` writes it; without one the
+  run is refused.
 - **Outputs** in the spec formats (thermo table, H5MD or extended XYZ), restartable from this
   backend's own checkpoint file (OpenMM's checkpoint behind a JSON header). SIGINT/SIGTERM stop
   gracefully with a checkpoint and exit status 128 + signal.
@@ -48,6 +56,17 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
+from .constants import BAR_PER_KJMOL_NM3, BOLTZMANN_KJMOL_K
+from .drude import (
+    atom_forces,
+    atom_velocities,
+    core_drude_distances,
+    drude_temperature,
+    kinetic_parts,
+    relax_drudes,
+    start_positions,
+    start_velocities,
+)
 from .identity import DEFAULT_MAX_MOVE_NM, Tracker
 from .integrators import bath_energy, langevin_baoab, nose_hoover_chain, velocity_verlet
 from .model import ModelError, NonbondedSettings, build_system, tail_virial_v
@@ -55,8 +74,6 @@ from .package import ATOMIC_NUMBER, Topology
 from .package import load as load_package
 from .pressure import TENSOR_STRAIN, PressureProbe, TensorDiagnostics, TensorProbe
 
-BOLTZMANN_KJMOL_K = 1.380649e-23 * 6.02214076e23 / 1000.0  # CODATA 2018, exact
-BAR_PER_KJMOL_NM3 = 1e25 / 6.02214076e23
 MAGIC = b"UCMDOMM1\n"
 # spec 0.1.1 thermo columns of the symmetrized tensor and their element
 TENSOR_COLUMNS = {
@@ -116,6 +133,7 @@ class Plan:
     thermo: dict | None
     trajectory: dict | None
     checkpoint: dict | None
+    drude: dict | None  # the `[drude]` table (spec 0.2.0 proposal)
 
     @property
     def temperature_K(self) -> float | None:
@@ -197,7 +215,78 @@ def read_plan(run_toml: Path) -> Plan:
         thermo=output.get("thermo"),
         trajectory=output.get("trajectory"),
         checkpoint=output.get("checkpoint"),
+        drude=read_drude_table(raw),
     )
+
+
+def read_drude_table(raw: dict) -> dict | None:
+    """The `[drude]` table of run.toml, checked against spec 0.2.0, run-config.md."""
+    table = raw.get("drude")
+    if table is None:
+        return None
+    if str(raw.get("spec_version", "")).split(".")[:2] != ["0", "2"]:
+        raise ConfigError("E_SCHEMA  [drude] needs spec_version 0.2")
+    known = {"temperature_K", "tau_ps", "friction_per_ps", "max_distance_nm"}
+    if set(table) - known:
+        raise ConfigError(f"E_SCHEMA  [drude]: unknown keys {sorted(set(table) - known)}")
+    for key in known:
+        if key in table and not float(table[key]) > 0.0:
+            raise ConfigError(f"E_SCHEMA  [drude] {key} must be > 0")
+    if "max_distance_nm" in table:
+        raise ConfigError(
+            "E_UNSUPPORTED  [drude] max_distance_nm: OpenMM reflects Drude particles at the wall "
+            "without reporting it, so the events cannot be counted; remove the key (the thermo "
+            "column drude_max_distance_nm shows a runaway)"
+        )
+    thermostat = raw.get("thermostat")
+    kind = None if thermostat is None else thermostat["kind"]
+    if kind is None:
+        wrong = {"temperature_K", "tau_ps", "friction_per_ps"} & set(table)
+        if wrong:
+            raise ConfigError(f"[drude] {', '.join(sorted(wrong))}: the run has no [thermostat]")
+    elif kind == "nose-hoover-chain":
+        missing = {"temperature_K", "tau_ps"} - set(table)
+        if missing or "friction_per_ps" in table:
+            raise ConfigError("[drude] needs temperature_K and tau_ps with nose-hoover-chain, "
+                              "and no friction_per_ps")  # fmt: skip
+    else:
+        raise ConfigError(
+            f"E_UNSUPPORTED  [drude] with kind = {kind!r}: this backend runs Drude particles with "
+            "nose-hoover-chain"
+        )
+    return table
+
+
+def check_drude_run(plan: Plan, top: Topology) -> None:
+    """What a package with Drude particles asks of run.toml, and what this backend leaves out."""
+    if (top.drude is None) != (plan.drude is None):
+        raise ConfigError(
+            "E_INCOMPATIBLE  a package with Drude particles needs a [drude] table in run.toml, "
+            "and [drude] needs such a package"
+        )
+    if top.drude is None:
+        return
+    if plan.thermostat is not None and plan.thermostat["kind"] != "nose-hoover-chain":
+        raise ConfigError("E_UNSUPPORTED  Drude particles run with nose-hoover-chain")
+    if plan.thermostat is None and plan.integrator != "velocity-verlet":
+        raise ConfigError("E_UNSUPPORTED  Drude particles run with velocity-verlet")
+    if top.constraints:
+        raise ConfigError("E_UNSUPPORTED  Drude particles together with constraints")
+    if (plan.thermo or {}).get("pressure_tensor"):
+        raise ConfigError("E_UNSUPPORTED  [output.thermo] pressure_tensor with Drude particles")
+
+
+DRUDE_NO_REFERENCE = (
+    "conformance: this package has Drude particles, and the reference single point does not "
+    "(it must hold positions and forces in the extended order, atoms then Drude particles). "
+    "Without it the model of this run is not checked against the CPU engine: start the run with "
+    "`ucmd run`"
+)
+
+
+def reference_has_drudes(reference: Path, n_particles: int) -> bool:
+    """Does the reference single point cover every particle, Drude particles included?"""
+    return len(np.load(reference / "positions.npy", mmap_mode="r")) == n_particles
 
 
 def system_path(plan: Plan) -> Path:
@@ -290,6 +379,25 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
     return result
 
 
+def drude_provenance(plan: Plan, integrator) -> dict:
+    """Backend attributes of a Drude run (invariant 9)."""
+    if plan.thermostat is None:
+        dynamics = "velocity Verlet of cores and Drude particles (NVE of the extended system)"
+    else:
+        dynamics = (
+            f"DrudeNoseHooverIntegrator, atoms {plan.temperature_K} K tau "
+            f"{plan.thermostat['tau_ps']} ps, Drude {plan.drude['temperature_K']} K tau "
+            f"{plan.drude['tau_ps']} ps, collision frequencies 1/tau, "
+            f"max Drude distance {integrator.getMaxDrudeDistance()} (0: no wall)"
+        )
+    return {
+        "drude_dynamics": dynamics,
+        "drude_start": "Drude particles relaxed on the CPU platform with the atoms fixed, at rest "
+        "relative to their cores",
+        "drude_conformance": "checked",
+    }
+
+
 def run(args: argparse.Namespace) -> int:
     import openmm as mm
     from openmm import unit
@@ -300,8 +408,11 @@ def run(args: argparse.Namespace) -> int:
     plan = read_plan(Path(args.run_toml))
     track_steps = track_every_steps(plan.dt_ps)
     top: Topology = load_package(system_path(plan))
+    check_drude_run(plan, top)
+    n_atoms = top.n_atoms
     settings = NonbondedSettings.from_provider(plan.provider)
     system, electrostatics = build_system(top, settings)
+    masses = np.array([system.getParticleMass(i)._value for i in range(system.getNumParticles())])
     periodic = top.cell_nm is not None
     if (plan.thermo or {}).get("pressure_molecular") and not (periodic and args.pressure_every):
         # spec 0.1.3: refused rather than a column of NaN
@@ -341,6 +452,13 @@ def run(args: argparse.Namespace) -> int:
         check_constraint_start(top)
     if kind == "nose-hoover-chain":
         tau = float(plan.thermostat["tau_ps"])
+    if top.drude is not None and kind == "nose-hoover-chain":
+        integrator = mm.DrudeNoseHooverIntegrator(
+            temperature, 1.0 / tau, float(plan.drude["temperature_K"]),
+            1.0 / float(plan.drude["tau_ps"]), plan.dt_ps, chain,
+        )  # fmt: skip
+        integrator.setMaxDrudeDistance(0.0)  # OpenMM's default is a silent wall at 0.02 nm
+    elif kind == "nose-hoover-chain":
         integrator = nose_hoover_chain(plan.dt_ps, temperature, tau, chain, dof, constrained)
     elif langevin:
         friction = float(plan.thermostat["friction_per_ps"])
@@ -381,7 +499,11 @@ def run(args: argparse.Namespace) -> int:
         with contextlib.suppress(Exception):
             device += context.getPlatform().getPropertyValue(context, name) + " "
     check = {}
-    if args.reference is not None:
+    if top.drude is not None and (
+        args.reference is None or not reference_has_drudes(Path(args.reference), len(masses))
+    ):
+        raise ModelError(DRUDE_NO_REFERENCE)
+    elif args.reference is not None:
         check = conformance(context, Path(args.reference), unit, args.precision)
     elif not args.no_conformance:
         raise ConfigError("--reference is required (written by `ucmd run`); see --no-conformance")
@@ -401,18 +523,30 @@ def run(args: argparse.Namespace) -> int:
     else:
         if periodic:
             context.setPeriodicBoxVectors(*(mm.Vec3(*row) for row in top.cell_nm))
-        context.setPositions(top.positions_nm)
+        start = top.positions_nm
+        if top.drude is not None:
+            cpu = args.platform if args.platform == "Reference" else "CPU"
+            start = relax_drudes(system, top, start_positions(top, start), cpu, top.cell_nm)
+        context.setPositions(start)
         if plan.velocities is not None:
             context.setVelocitiesToTemperature(
                 float(plan.velocities["temperature_K"]), plan.seed % 2**31
             )
-            if com_removed:
+            if top.drude is not None:  # drawn for the atoms, with their total mass: the centre of
+                v = context.getState(getVelocities=True).getVelocities(asNumpy=True)  # mass of
+                v = np.asarray(v.value_in_unit(unit.nanometer / unit.picosecond))  # each pair
+                v = atom_velocities(top, masses, v)
+                if com_removed:
+                    v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
+                context.setVelocities(start_velocities(top, v))
+            elif com_removed:
                 v = context.getState(getVelocities=True).getVelocities(asNumpy=True)
                 v = v.value_in_unit(unit.nanometer / unit.picosecond)
                 v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
                 context.setVelocities(v)
         elif top.velocities_nm_ps is not None:
-            context.setVelocities(top.velocities_nm_ps)
+            v = top.velocities_nm_ps
+            context.setVelocities(v if top.drude is None else start_velocities(top, v))
         if constrained:  # the start on the constraints, as the reference backend (E2.5)
             context.applyConstraints(constraint_tolerance)
             context.applyVelocityConstraints(constraint_tolerance)
@@ -458,25 +592,30 @@ def run(args: argparse.Namespace) -> int:
             "identity_tracking": f"positions read every {track_steps} steps (every "
             f"{track_every_steps(plan.dt_ps, 0.0)} during the first {TRACK_WARMUP_PS:g} ps); "
             f"molecules matched by atom RMSD, limit {DEFAULT_MAX_MOVE_NM} nm (identity.py)",
+            **(drude_provenance(plan, integrator) if top.drude is not None else {}),
             **environment(),
             **{k: v for k, v in check.items() if isinstance(v, (int, float, str))},
         },
     }
     # per-atom series of the trajectory besides the positions, and how a state returns them
+    # (with Drude particles: the velocity of the core, the total force on core and Drude particle)
     vectors = {}
     if plan.trajectory and plan.trajectory.get("velocities"):
-        vectors["velocity"] = lambda st: st.getVelocities(asNumpy=True).value_in_unit(
-            unit.nanometer / unit.picosecond
-        )
+        vectors["velocity"] = lambda st: np.asarray(
+            st.getVelocities(asNumpy=True).value_in_unit(unit.nanometer / unit.picosecond)
+        )[:n_atoms]
     if plan.trajectory and plan.trajectory.get("forces"):
-        vectors["force"] = lambda st: st.getForces(asNumpy=True).value_in_unit(
-            unit.kilojoule_per_mole / unit.nanometer
+        vectors["force"] = lambda st: atom_forces(
+            top,
+            np.asarray(
+                st.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
+            ),
         )
     thermo = traj = None
     if plan.thermo:
         thermo = ThermoWriter(
             plan.out_dir / plan.thermo["file"], restart_step,
-            bool(plan.thermo.get("pressure_molecular")), want_tensor,
+            bool(plan.thermo.get("pressure_molecular")), want_tensor, top.drude is not None,
         )  # fmt: skip
     if plan.trajectory:
         tpath = plan.out_dir / plan.trajectory["file"]
@@ -504,7 +643,8 @@ def run(args: argparse.Namespace) -> int:
     tracker = Tracker(top.molecule_index, list(top.molecule_type), slots=restart_slots)
     if restart_step is not None:  # seed the labels before the first step (a fresh start does
         seed = context.getState(getPositions=True, enforcePeriodicBox=False)  # it in observe)
-        tracker.update(np.asarray(seed.getPositions(asNumpy=True).value_in_unit(unit.nanometer)))
+        x = np.asarray(seed.getPositions(asNumpy=True).value_in_unit(unit.nanometer))
+        tracker.update(x[:n_atoms])
 
     def meta() -> dict:
         return {
@@ -518,6 +658,8 @@ def run(args: argparse.Namespace) -> int:
             "openmm_version": mm.__version__,
         }
 
+    drude_max = [0.0]  # largest core–Drude distance on the observed rows (nm)
+
     def observe(s: int, last_good: list) -> None:
         need_traj = bool(every["trajectory"]) and s % every["trajectory"] == 0
         need_p = probe is not None and bool(pressure_every) and s % pressure_every == 0
@@ -525,10 +667,12 @@ def run(args: argparse.Namespace) -> int:
         # the identity tracker on the rows it had before the tensor: on tensor-only rows it would
         # cost about 3 ms per read of the 1 M box (V-1), and reading more often adds nothing
         need_track = need_traj or need_p or s % track_every_steps(plan.dt_ps, s * plan.dt_ps) == 0
-        need_pos = need_track or need_t
+        need_d = top.drude is not None and bool(every["thermo"]) and s % every["thermo"] == 0
+        need_d = need_d or (top.drude is not None and need_traj)  # the atoms' temperature
+        need_pos = need_track or need_t or need_d
         state = context.getState(
             getEnergy=True, getPositions=need_pos,
-            getVelocities=need_p or need_t or (need_traj and "velocity" in vectors),
+            getVelocities=need_p or need_t or need_d or (need_traj and "velocity" in vectors),
             getForces=need_traj and "force" in vectors, enforcePeriodicBox=False,
         )  # fmt: skip
         k = state.getKineticEnergy().value_in_unit(unit.kilojoule_per_mole)
@@ -540,8 +684,17 @@ def run(args: argparse.Namespace) -> int:
             box = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.nanometer)
             cell = np.asarray(box)
             volume = float(abs(np.linalg.det(cell)))
+        k_atoms, k_drude = k, 0.0
+        if need_d:  # OpenMM's value leaves out the relative motion with its Drude integrator
+            v = state.getVelocities(asNumpy=True).value_in_unit(unit.nanometer / unit.picosecond)
+            k_atoms, k_drude = kinetic_parts(top, masses, np.asarray(v))
+            k = k_atoms + k_drude  # units.md §4: K is that of all particles
         conserved = k + u
-        if kind == "nose-hoover-chain":
+        if kind == "nose-hoover-chain" and top.drude is not None and s == 0:
+            pass  # the chains start at rest; before a step OpenMM 8.6 crashes on the question
+        elif kind == "nose-hoover-chain" and top.drude is not None:
+            conserved += integrator.computeHeatBathEnergy().value_in_unit(unit.kilojoule_per_mole)
+        elif kind == "nose-hoover-chain":
             conserved += bath_energy(integrator, chain)
         if plan.barostat is not None and volume is not None:
             conserved += p0_kjmol_nm3 * volume
@@ -555,12 +708,18 @@ def run(args: argparse.Namespace) -> int:
         row = {
             "step": s, "time_ps": t_ps, "potential_kjmol": u, "kinetic_kjmol": k,
             "total_kjmol": k + u, "conserved_energy_kjmol": conserved,
-            "temperature_K": 2.0 * k / (dof * BOLTZMANN_KJMOL_K), "pressure_bar": pressure,
+            "temperature_K": 2.0 * k_atoms / (dof * BOLTZMANN_KJMOL_K), "pressure_bar": pressure,
             "volume_nm3": volume,
             # spec 0.1.3, written only when asked for: OpenMM's pressure is the molecular one, so
             # on this backend both columns show the same value (without the tensor)
             "pressure_molecular_bar": pressure,
         }  # fmt: skip
+        if need_d:
+            x = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+            d_max = float(core_drude_distances(top, np.asarray(x)).max())
+            drude_max[0] = max(drude_max[0], d_max)
+            row["drude_temperature_K"] = drude_temperature(top, k_drude)
+            row["drude_max_distance_nm"] = d_max
         if need_t:  # spec 0.1.1: the atomic tensor, and pressure_bar its trace / 3
             x_nm = np.asarray(state.getPositions(asNumpy=True).value_in_unit(unit.nanometer))
             v_nm_ps = np.asarray(
@@ -581,7 +740,7 @@ def run(args: argparse.Namespace) -> int:
             thermo.write(row)
         if need_track:
             raw = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
-            positions = tracker.update(np.asarray(raw))  # canonical order (invariant 4)
+            positions = tracker.update(np.asarray(raw)[:n_atoms])  # canonical order (invariant 4)
             if need_traj:
                 if vectors:  # from the same state, so the same labels as the positions
                     perm = tracker.perm
@@ -642,6 +801,9 @@ def run(args: argparse.Namespace) -> int:
         f"{tracker.worst_ratio:.2f})",
         file=sys.stderr,
     )
+    if top.drude is not None:
+        print(f"drude: largest core–Drude distance on the written rows {drude_max[0]:.5f} nm",
+              file=sys.stderr)  # fmt: skip
     if status == 0:
         print(f"done: {done} steps in {elapsed:.2f} s ({rate:.1f} ns/day)", file=sys.stderr)
     return status

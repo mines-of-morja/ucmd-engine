@@ -32,6 +32,7 @@ TENSOR_COLUMNS = (
     "pressure_xz_bar",
     "pressure_yz_bar",
 )
+DRUDE_COLUMNS = ("drude_temperature_K", "drude_max_distance_nm")
 ANGSTROM_PER_NM = 10.0
 
 
@@ -50,13 +51,16 @@ class ThermoWriter:
         restart_step: int | None,
         pressure_molecular: bool = False,
         pressure_tensor: bool = False,
+        drude: bool = False,
     ) -> None:
         self.path = path
         self.columns = THERMO_COLUMNS
         if pressure_tensor:  # spec 0.1.1; after the others
             self.columns += TENSOR_COLUMNS
-        if pressure_molecular:  # spec 0.1.3; the last column, after the tensor
+        if pressure_molecular:  # spec 0.1.3; after the tensor
             self.columns += ("pressure_molecular_bar",)
+        if drude:  # spec 0.2.0 (proposal); after all other columns
+            self.columns += DRUDE_COLUMNS
         if restart_step is not None and path.is_file():
             kept = []
             for line in path.read_text().splitlines(keepends=True):
