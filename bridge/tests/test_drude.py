@@ -1,4 +1,4 @@
-"""POL-D3: the Drude model of the bridge (spec 0.2.0 proposal, OPLS&Pol form) on OpenMM.
+"""POL-D3: the Drude model of the bridge (spec 0.2.0, OPLS&Pol form) on OpenMM.
 
 Model tests: energies against an independent NumPy evaluation of system-package.md §5.4-5.5 and
 against closed forms, forces against finite differences, NVE of the extended system. Run tests:
@@ -484,7 +484,6 @@ tau_ps = 0.1
 [drude]
 temperature_K = 1.0
 tau_ps = 0.05
-bridge_only = true
 
 [[providers]]
 kind = "force-field"
@@ -510,7 +509,7 @@ file = "checkpoint.ucchk"
 every = 20
 """
 NVT = '[thermostat]\nkind = "nose-hoover-chain"\ntemperature_K = 300.0\ntau_ps = 0.1\n'
-DRUDE = "[drude]\ntemperature_K = 1.0\ntau_ps = 0.05\nbridge_only = true\n"
+DRUDE = "[drude]\ntemperature_K = 1.0\ntau_ps = 0.05\n"
 
 
 def setup_run(tmp: Path, text: str, periodic: bool = True) -> None:
@@ -527,6 +526,35 @@ def ucmd_openmm(tmp: Path, *args: str, platform: str = "CPU") -> int:
     return main(["run", str(tmp / "run.toml"), "--platform", platform, *args])
 
 
+def reference(
+    tmp: Path, extended: bool, shift: float = 0.0, settings: NonbondedSettings = PERIODIC
+) -> Path:
+    """The reference single point `ucmd run` writes: every particle, or the atoms only."""
+    top = load(tmp / "system.ucsys")
+    x = displaced(top)
+    c = context(build_system(top, settings)[0], x)
+    n = len(x) if extended else top.n_atoms
+    out = tmp / "ref"
+    out.mkdir()
+    np.save(out / "positions.npy", x[:n])
+    np.save(out / "forces.npy", forces(c)[:n])
+    (out / "reference.json").write_text(
+        json.dumps({"energy_kjmol": energy(c) + shift,
+                    "cell_nm": None if top.cell_nm is None else top.cell_nm.tolist(),
+                    "tolerance_energy_relative": 1e-6, "tolerance_force_relative": 1e-5,
+                    "engine": "test"})
+    )  # fmt: skip
+    return out
+
+
+def checked_run(tmp: Path, *args: str, periodic: bool = True, platform: str = "CPU") -> int:
+    """`ucmd_openmm` with the reference single point that a Drude run needs."""
+    ref = tmp / "ref"
+    if not ref.exists():
+        reference(tmp, extended=True, settings=PERIODIC if periodic else CLUSTER)
+    return ucmd_openmm(tmp, "--reference", str(ref), *args, platform=platform)
+
+
 def thermo(tmp: Path) -> tuple[list[str], np.ndarray]:
     with (tmp / "out/thermo.tsv").open() as fh:
         return fh.readline().lstrip("# ").strip().split("\t"), np.loadtxt(fh, ndmin=2)
@@ -534,9 +562,9 @@ def thermo(tmp: Path) -> tuple[list[str], np.ndarray]:
 
 def test_a_drude_run_writes_cores_only(tmp_path: Path, capsys) -> None:
     setup_run(tmp_path, RUN.format(steps=40))
-    assert ucmd_openmm(tmp_path) == 0
+    assert checked_run(tmp_path, platform="Reference") == 0
     err = capsys.readouterr().err
-    assert "NOT checked against the CPU reference engine" in err
+    assert "conformance with" in err
     assert "largest core–Drude distance" in err
     names, rows = thermo(tmp_path)
     assert names[-2:] == ["drude_temperature_K", "drude_max_distance_nm"]
@@ -562,7 +590,7 @@ def test_a_drude_run_writes_cores_only(tmp_path: Path, capsys) -> None:
         expected[top.drude.atom] += full[28:]
         got = f["particles/all/force/value"][0]
         assert np.abs(got - expected).max() < 1e-4 * np.abs(expected).max()
-    assert attrs["drude_conformance"].startswith("NOT CHECKED")
+    assert attrs["drude_conformance"] == "checked"
     assert "max Drude distance 0.0 nm" in attrs["drude_dynamics"]
 
 
@@ -570,10 +598,11 @@ def test_a_drude_run_restarts_from_its_checkpoint(tmp_path: Path) -> None:
     for name, steps in (("a", 40), ("b", 20)):
         (tmp_path / name).mkdir()
         setup_run(tmp_path / name, RUN.format(steps=steps), periodic=False)
-        assert ucmd_openmm(tmp_path / name, platform="Reference") == 0
+        assert checked_run(tmp_path / name, periodic=False, platform="Reference") == 0
     (tmp_path / "b/run.toml").write_text((tmp_path / "a/run.toml").read_text())
     restart = str(tmp_path / "b/out/checkpoint.ucchk")
-    assert ucmd_openmm(tmp_path / "b", "--restart", restart, platform="Reference") == 0
+    run_b = checked_run(tmp_path / "b", "--restart", restart, periodic=False, platform="Reference")
+    assert run_b == 0
     np.testing.assert_allclose(thermo(tmp_path / "b")[1], thermo(tmp_path / "a")[1], rtol=1e-9)
     with (
         h5py.File(tmp_path / "a/out/trajectory.h5") as a,
@@ -586,7 +615,7 @@ def test_a_drude_run_restarts_from_its_checkpoint(tmp_path: Path) -> None:
 
 def test_the_drude_thermostat_holds_one_kelvin(tmp_path: Path) -> None:
     setup_run(tmp_path, RUN.format(steps=4000), periodic=False)
-    assert ucmd_openmm(tmp_path, platform="Reference") == 0
+    assert checked_run(tmp_path, periodic=False, platform="Reference") == 0
     names, rows = thermo(tmp_path)
     late = rows[rows[:, 1] > 1.0]  # the start on the cores has relaxed after 1 ps
     t = dict(zip(names, late.mean(0), strict=True))
@@ -596,10 +625,10 @@ def test_the_drude_thermostat_holds_one_kelvin(tmp_path: Path) -> None:
 
 
 def test_nve_with_drude_particles_runs(tmp_path: Path) -> None:
-    text = RUN.format(steps=200).replace(NVT, "").replace(DRUDE, "[drude]\nbridge_only = true\n")
+    text = RUN.format(steps=200).replace(NVT, "").replace(DRUDE, "[drude]\n")
     text = text.replace("timestep_fs = 1.0", "timestep_fs = 0.25")
     setup_run(tmp_path, text, periodic=False)
-    assert ucmd_openmm(tmp_path, platform="Reference") == 0
+    assert checked_run(tmp_path, periodic=False, platform="Reference") == 0
     names, rows = thermo(tmp_path)
     e, k = (rows[:, names.index(x)] for x in ("conserved_energy_kjmol", "kinetic_kjmol"))
     assert np.ptp(e) < 0.02 * np.ptp(k)
@@ -609,32 +638,14 @@ def test_nve_with_drude_particles_runs(tmp_path: Path) -> None:
 # -- refusals --------------------------------------------------------------------------------------
 
 
-def reference(tmp: Path, extended: bool, shift: float = 0.0) -> Path:
-    """The reference single point `ucmd run` will write: every particle, or the atoms only."""
-    top = load(tmp / "system.ucsys")
-    x = displaced(top)
-    c = context(build_system(top, PERIODIC)[0], x)
-    n = len(x) if extended else top.n_atoms
-    out = tmp / "ref"
-    out.mkdir()
-    np.save(out / "positions.npy", x[:n])
-    np.save(out / "forces.npy", forces(c)[:n])
-    (out / "reference.json").write_text(
-        json.dumps({"energy_kjmol": energy(c) + shift, "cell_nm": top.cell_nm.tolist(),
-                    "tolerance_energy_relative": 1e-6, "tolerance_force_relative": 1e-5,
-                    "engine": "test"})
-    )  # fmt: skip
-    return out
-
-
 @pytest.mark.parametrize("flags", [[], ["--no-conformance"], ["atoms-only"]])
 def test_a_drude_run_without_a_reference_fails_closed(tmp_path: Path, capsys, flags) -> None:
-    setup_run(tmp_path, RUN.format(steps=10).replace("bridge_only = true\n", ""))
+    setup_run(tmp_path, RUN.format(steps=10))
     if flags == ["atoms-only"]:
         flags = ["--reference", str(reference(tmp_path, extended=False))]
     assert ucmd_openmm(tmp_path, *flags) == 2
     err = capsys.readouterr().err
-    assert "extended order" in err and "bridge_only = true" in err
+    assert "extended order" in err and "`ucmd run`" in err
     assert not (tmp_path / "out").exists()
 
 
@@ -642,7 +653,6 @@ def test_a_drude_run_without_a_reference_fails_closed(tmp_path: Path, capsys, fl
 def test_a_drude_run_is_checked_against_an_extended_reference(
     tmp_path: Path, capsys, shift: float, status: int
 ) -> None:
-    """Even with bridge_only: a reference that covers the Drude particles is used."""
     setup_run(tmp_path, RUN.format(steps=10))
     ref = reference(tmp_path, extended=True, shift=shift)
     assert ucmd_openmm(tmp_path, "--reference", str(ref), platform="Reference") == status
@@ -655,12 +665,12 @@ def test_a_drude_run_is_checked_against_an_extended_reference(
     ("old", "new", "message"),
     [
         (DRUDE, "", "E_INCOMPATIBLE"),
-        ("bridge_only = true", "bridge_only = true\nmax_distance_nm = 0.02", "cannot be counted"),
+        ("tau_ps = 0.05", "tau_ps = 0.05\nmax_distance_nm = 0.02", "cannot be counted"),
         ("tau_ps = 0.05", "friction_per_ps = 20.0", "needs temperature_K and tau_ps"),
         ("tau_ps = 0.05\n", "", "needs temperature_K and tau_ps"),
         ("temperature_K = 1.0", "temperature_K = 0.0", "must be > 0"),
-        ("bridge_only = true", "bridge_only = 1", "true or false"),
-        ("bridge_only = true", "wall = 1", "unknown keys"),
+        ("tau_ps = 0.05", "tau_ps = 0.05\nbridge_only = true", "unknown keys"),
+        ("tau_ps = 0.05", "tau_ps = 0.05\nwall = 1", "unknown keys"),
         (NVT, "", "no [thermostat]"),
         ('kind = "nose-hoover-chain"', 'kind = "csvr"', "CSVR"),
         ('spec_version = "0.2.0"', 'spec_version = "0.1.0"', "needs spec_version 0.2"),

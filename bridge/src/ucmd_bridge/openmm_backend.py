@@ -25,14 +25,14 @@
   under six affine strains in a third context that never steps (pressure.py, TensorProbe), and
   `pressure_bar` is its trace / 3 there, as the spec requires. The molecular pressure then goes
   only to `pressure_molecular_bar`. Systems with constraints are refused (E_UNSUPPORTED).
-- **Drude particles (spec 0.2.0 proposal, POL-D3):** the model of `drude.py` with OpenMM's
+- **Drude particles (spec 0.2.0, POL-D3):** the model of `drude.py` with OpenMM's
   DrudeNoseHooverIntegrator (dual Nosé–Hoover, run.toml `[drude]`), or velocity Verlet without a
   thermostat. The hard wall is off: OpenMM reflects Drude particles without reporting it, and the
   spec refuses a wall that is not counted. A fresh run starts with the Drude particles relaxed
   in the field of the atoms (drude.relax_drudes: from the cores, the Drude thermostat diverges
   in a large system). The conformance check needs a reference single point
-  in the extended order (atoms, then Drude particles); without one the run is refused unless
-  `[drude] bridge_only = true`.
+  in the extended order (atoms, then Drude particles), as `ucmd run` writes it; without one the
+  run is refused.
 - **Outputs** in the spec formats (thermo table, H5MD or extended XYZ), restartable from this
   backend's own checkpoint file (OpenMM's checkpoint behind a JSON header). SIGINT/SIGTERM stop
   gracefully with a checkpoint and exit status 128 + signal.
@@ -220,18 +220,16 @@ def read_plan(run_toml: Path) -> Plan:
 
 
 def read_drude_table(raw: dict) -> dict | None:
-    """The `[drude]` table of run.toml, checked against spec 0.2.0 (proposal), run-config.md."""
+    """The `[drude]` table of run.toml, checked against spec 0.2.0, run-config.md."""
     table = raw.get("drude")
     if table is None:
         return None
     if str(raw.get("spec_version", "")).split(".")[:2] != ["0", "2"]:
         raise ConfigError("E_SCHEMA  [drude] needs spec_version 0.2")
-    known = {"temperature_K", "tau_ps", "friction_per_ps", "max_distance_nm", "bridge_only"}
+    known = {"temperature_K", "tau_ps", "friction_per_ps", "max_distance_nm"}
     if set(table) - known:
         raise ConfigError(f"E_SCHEMA  [drude]: unknown keys {sorted(set(table) - known)}")
-    if not isinstance(table.get("bridge_only", False), bool):
-        raise ConfigError("E_SCHEMA  [drude] bridge_only must be true or false")
-    for key in known - {"bridge_only"}:
+    for key in known:
         if key in table and not float(table[key]) > 0.0:
             raise ConfigError(f"E_SCHEMA  [drude] {key} must be > 0")
     if "max_distance_nm" in table:
@@ -281,8 +279,8 @@ def check_drude_run(plan: Plan, top: Topology) -> None:
 DRUDE_NO_REFERENCE = (
     "conformance: this package has Drude particles, and the reference single point does not "
     "(it must hold positions and forces in the extended order, atoms then Drude particles). "
-    "Without it the model of this run is not checked against the CPU engine; "
-    "`[drude] bridge_only = true` in run.toml allows that"
+    "Without it the model of this run is not checked against the CPU engine: start the run with "
+    "`ucmd run`"
 )
 
 
@@ -381,7 +379,7 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
     return result
 
 
-def drude_provenance(plan: Plan, integrator, bridge_only: bool) -> dict:
+def drude_provenance(plan: Plan, integrator) -> dict:
     """Backend attributes of a Drude run (invariant 9)."""
     if plan.thermostat is None:
         dynamics = "velocity Verlet of cores and Drude particles (NVE of the extended system)"
@@ -396,9 +394,7 @@ def drude_provenance(plan: Plan, integrator, bridge_only: bool) -> dict:
         "drude_dynamics": dynamics,
         "drude_start": "Drude particles relaxed on the CPU platform with the atoms fixed, at rest "
         "relative to their cores",
-        "drude_conformance": "NOT CHECKED: bridge-only run ([drude] bridge_only = true)"
-        if bridge_only
-        else "checked",
+        "drude_conformance": "checked",
     }
 
 
@@ -503,18 +499,10 @@ def run(args: argparse.Namespace) -> int:
         with contextlib.suppress(Exception):
             device += context.getPlatform().getPropertyValue(context, name) + " "
     check = {}
-    bridge_only = False
     if top.drude is not None and (
         args.reference is None or not reference_has_drudes(Path(args.reference), len(masses))
     ):
-        if not plan.drude.get("bridge_only", False):
-            raise ModelError(DRUDE_NO_REFERENCE)
-        bridge_only = True
-        print(
-            "warning: bridge-only Drude run ([drude] bridge_only): NOT checked against the CPU "
-            "reference engine",
-            file=sys.stderr, flush=True,
-        )  # fmt: skip
+        raise ModelError(DRUDE_NO_REFERENCE)
     elif args.reference is not None:
         check = conformance(context, Path(args.reference), unit, args.precision)
     elif not args.no_conformance:
@@ -604,7 +592,7 @@ def run(args: argparse.Namespace) -> int:
             "identity_tracking": f"positions read every {track_steps} steps (every "
             f"{track_every_steps(plan.dt_ps, 0.0)} during the first {TRACK_WARMUP_PS:g} ps); "
             f"molecules matched by atom RMSD, limit {DEFAULT_MAX_MOVE_NM} nm (identity.py)",
-            **(drude_provenance(plan, integrator, bridge_only) if top.drude is not None else {}),
+            **(drude_provenance(plan, integrator) if top.drude is not None else {}),
             **environment(),
             **{k: v for k, v in check.items() if isinstance(v, (int, float, str))},
         },

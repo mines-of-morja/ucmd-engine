@@ -33,7 +33,7 @@ Then `ucmd run run.toml` works as usual, from the shell, the study driver or the
    molecules (pilot of 2026-11-20); `identity.py` tracks the molecules every 250 steps and
    undoes it. An ambiguous match stops the run (see `validation/e37-identity`).
 
-## Drude particles (POL-D3, spec 0.2.0 proposal)
+## Drude particles (POL-D3, spec 0.2.0)
 
 A package with Drude sites (OPLS&Pol form) runs with `src/ucmd_bridge/drude.py`; its docstring
 defines every term and the exclusions. In short:
@@ -46,10 +46,9 @@ defines every term and the exclusions. In short:
 - **Dynamics:** `DrudeNoseHooverIntegrator` from `[thermostat]` (nose-hoover-chain) and `[drude]`
   (`temperature_K`, `tau_ps`), or NVE without a thermostat. A fresh run first relaxes the Drude
   particles with the atoms fixed.
-- **Not checked against the CPU engine yet:** the reference single point must hold the Drude
-  particles (extended order). Until it does, a Drude run is refused; `[drude] bridge_only = true`
-  in `run.toml` allows it, and the trajectory's provenance then says `NOT CHECKED`. Start it with
-  `ucmd-openmm run run.toml`, since `ucmd run` does not read spec 0.2 yet.
+- **Always checked against the CPU engine:** start a Drude run with `ucmd run`, which writes the
+  reference single point with the Drude particles in it (extended order). Without one the bridge
+  refuses the run; nothing in `run.toml` can switch that off.
 - **Refused:** `max_distance_nm` (OpenMM does not count wall events; its silent default wall is
   switched off), Langevin and CSVR, constraints, the pressure tensor, a Thole cutoff beyond
   `cutoff_nm`.
