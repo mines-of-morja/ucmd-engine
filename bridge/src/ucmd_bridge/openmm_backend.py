@@ -694,7 +694,9 @@ def run(args: argparse.Namespace) -> int:
             k_atoms, k_drude = kinetic_parts(top, masses, np.asarray(v))
             k = k_atoms + k_drude  # units.md §4: K is that of all particles
         conserved = k + u
-        if kind == "nose-hoover-chain" and top.drude is not None:
+        if kind == "nose-hoover-chain" and top.drude is not None and s == 0:
+            pass  # the chains start at rest; before a step OpenMM 8.6 crashes on the question
+        elif kind == "nose-hoover-chain" and top.drude is not None:
             conserved += integrator.computeHeatBathEnergy().value_in_unit(unit.kilojoule_per_mole)
         elif kind == "nose-hoover-chain":
             conserved += bath_energy(integrator, chain)

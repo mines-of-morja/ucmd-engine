@@ -18,7 +18,7 @@ The energy beyond the bonded and LJ terms, with ke = e²N_A/(4πε₀) and per p
   3. Thole screening of every pair of Drude dipoles (DC–DC, DC–DP, DP–DP; SI Eqs. 15, 16, 20,
      21, 24, "regardless of connectivity"): ke qd₁ qd₂ (S(r) − 1)/r, with
      S(r) = 1 − (1 + s r/2) exp(−s r) and s = ½(a₁ + a₂)/(α₁ α₂)^{1/6},
-     as a CustomNonbondedForce with cutoff `thole_cutoff_nm` over the non-excluded pairs. On the
+     as a CustomNonbondedForce up to `thole_cutoff_nm` over the non-excluded pairs. On the
      excluded and 1-4 pairs, with special-bond weight w (0 or scale_14_coulomb), a CustomBondForce
      adds ke qd₁ qd₂ (S(r) − w)/r: the dipole-dipole term is then S(r) at full weight whatever the
      connectivity. That is how the SI describes it and how LAMMPS' `pair_style thole` (the paper's
@@ -44,8 +44,6 @@ import openmm as mm
 
 from .constants import BOLTZMANN_KJMOL_K, COULOMB_KJMOL_NM_E2
 from .package import Topology
-
-GROUP_POLARIZATION = 1  # force group of the Thole/TT pair kernel when its cutoff differs
 
 
 def tt_polynomial(order: int, x: str = "br") -> str:
@@ -138,9 +136,10 @@ def drude_forces(top: Topology, parts, cutoff_nm: float | None) -> list[mm.Force
     thole = "qd1*qd2*(-(1 + 0.5*s*r)*exp(-s*r))"
     damping = f"t*(qp1*qd2 + qd1*qp2)*(-ctt*exp(-br)*({tt_polynomial(d.tt_order)}))" if tt else "0"
     pair = mm.CustomNonbondedForce(
-        f"ke/r*({thole} + {damping}); s = 0.5*(a1 + a2)/(ap1*ap2); "
+        f"ke/r*step(rt - r)*({thole} + {damping}); s = 0.5*(a1 + a2)/(ap1*ap2); "
         "t = dmp1 + dmp2 - dmp1*dmp2; br = btt*r"
     )
+    pair.addGlobalParameter("rt", d.thole_cutoff_nm)
     pair.addGlobalParameter("ke", COULOMB_KJMOL_NM_E2)
     pair.addGlobalParameter("btt", d.tt_b_per_nm if tt else 1.0)
     pair.addGlobalParameter("ctt", d.tt_c if tt else 0.0)
@@ -150,15 +149,19 @@ def drude_forces(top: Topology, parts, cutoff_nm: float | None) -> list[mm.Force
         pair.addParticle(row.tolist())
     for a, b in excluded_particle_pairs(top, parts):
         pair.addExclusion(a, b)
-    if periodic:
-        pair.setNonbondedMethod(mm.CustomNonbondedForce.CutoffPeriodic)
+    # OpenMM's pair kernels share one cutoff, neighbour list and exclusion set on the CPU and GPU
+    # platforms, so this force takes the provider's cutoff and ends at thole_cutoff_nm by itself
+    if cutoff_nm is None:
+        pair.setNonbondedMethod(mm.CustomNonbondedForce.NoCutoff)
     else:
-        pair.setNonbondedMethod(mm.CustomNonbondedForce.CutoffNonPeriodic)
-    pair.setCutoffDistance(d.thole_cutoff_nm)
+        if d.thole_cutoff_nm > cutoff_nm:
+            raise ValueError(
+                f"thole_cutoff_nm {d.thole_cutoff_nm} beyond the provider's cutoff_nm {cutoff_nm} "
+                "is not implemented"
+            )
+        pair.setNonbondedMethod(mm.CustomNonbondedForce.CutoffPeriodic)
+        pair.setCutoffDistance(cutoff_nm)
     pair.setUseLongRangeCorrection(False)
-    if cutoff_nm is None or abs(cutoff_nm - d.thole_cutoff_nm) > 0.0:
-        # GPU platforms need one cutoff per force group among the pair kernels
-        pair.setForceGroup(GROUP_POLARIZATION)
 
     special = mm.CustomBondForce(
         "ke/r*(qq*(1 - w - (1 + 0.5*s*r)*exp(-s*r))"
