@@ -21,9 +21,10 @@ The energy beyond the bonded and LJ terms, with ke = e²N_A/(4πε₀) and per p
      as a CustomNonbondedForce with cutoff `thole_cutoff_nm` over the non-excluded pairs. On the
      excluded and 1-4 pairs, with special-bond weight w (0 or scale_14_coulomb), a CustomBondForce
      adds ke qd₁ qd₂ (S(r) − w)/r: the dipole-dipole term is then S(r) at full weight whatever the
-     connectivity, which is what LAMMPS' `pair_style thole` computes (it subtracts the
-     special-bond factor of `coul/long` from S; DRUDE/pair_thole.cpp, `factor_e = S - factor_coul`).
-     This is the "screened" reading of tools/ffcheck/li_binding_drude.py (M4-0).
+     connectivity. That is how the SI describes it and how LAMMPS' `pair_style thole` (the paper's
+     program) treats special bonds: it replaces the special-bond factor by S. It is the "screened"
+     reading of tools/ffcheck/li_binding_drude.py (M4-0); the literal Eqs. 20-24, with w on every
+     term, would exclude the 1-2 and 1-3 dipoles.
   4. Tang–Toennies damping of the damped cores (Li⁺; SI Eq. 17):
      ke t (qp₁ qd₂ + qd₁ qp₂)(f_TT(r) − 1)/r, t = 1 if either particle belongs to a damped atom,
      f_TT = 1 − c exp(−b r) Σ_{N=0}^{order} (b r)^N/N!. It damps q' of the Li⁺ core against the
@@ -41,7 +42,7 @@ import math
 import numpy as np
 import openmm as mm
 
-from .constants import COULOMB_KJMOL_NM_E2
+from .constants import BOLTZMANN_KJMOL_K, COULOMB_KJMOL_NM_E2
 from .package import Topology
 
 GROUP_POLARIZATION = 1  # force group of the Thole/TT pair kernel when its cutoff differs
@@ -186,35 +187,15 @@ def drude_forces(top: Topology, parts, cutoff_nm: float | None) -> list[mm.Force
     return [springs, pair, special]
 
 
-def drude_positions(top: Topology, positions_nm: np.ndarray) -> np.ndarray:
-    """All particle positions from the atom positions: each Drude particle on its core (the
-    start; `relax_drudes` then moves them to their minimum)."""
-    d = top.drude
-    assert d is not None
-    return np.vstack([positions_nm, positions_nm[d.atom]])
+def start_positions(top: Topology, positions_nm: np.ndarray) -> np.ndarray:
+    """All particle positions from the atom positions: each Drude particle on its core, the
+    start state of spec 0.2 (run-config.md `[drude]`)."""
+    return np.vstack([positions_nm, positions_nm[top.drude.atom]])
 
 
-def relax_drudes(system: mm.System, top: Topology, positions: np.ndarray, platform, properties,
-                 box=None, tolerance: float = 1.0) -> np.ndarray:  # fmt: skip
-    """Drude particles moved to their energy minimum with the atoms held fixed (L-BFGS in a
-    copy of the system in which every atom is massless, which OpenMM's minimizer keeps fixed).
-    `tolerance` in kJ mol⁻¹ nm⁻¹ (RMS force)."""
-    fixed = mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(system))
-    for i in range(top.n_atoms):
-        fixed.setParticleMass(i, 0.0)
-    for k in reversed(range(fixed.getNumForces())):  # no barostat or COM remover in a minimizer
-        if isinstance(fixed.getForce(k), (mm.MonteCarloBarostat, mm.CMMotionRemover)):
-            fixed.removeForce(k)
-    ctx = mm.Context(fixed, mm.VerletIntegrator(0.001), platform, properties)
-    if box is not None:
-        ctx.setPeriodicBoxVectors(*box)
-    ctx.setPositions(positions)
-    mm.LocalEnergyMinimizer.minimize(ctx, tolerance, 0)
-    out = ctx.getState(getPositions=True).getPositions(asNumpy=True)
-    out = np.asarray(out.value_in_unit(mm.unit.nanometer))
-    if not np.array_equal(out[: top.n_atoms], np.asarray(positions)[: top.n_atoms]):
-        raise RuntimeError("relax_drudes moved an atom")
-    return out
+def start_velocities(top: Topology, atom_velocities_nm_ps: np.ndarray) -> np.ndarray:
+    """All particle velocities from the atoms': each Drude particle moves with its core."""
+    return np.vstack([atom_velocities_nm_ps, atom_velocities_nm_ps[top.drude.atom]])
 
 
 def core_drude_distances(top: Topology, positions: np.ndarray) -> np.ndarray:
@@ -263,3 +244,8 @@ def kinetic_parts(top: Topology, masses: np.ndarray, v: np.ndarray) -> tuple[flo
     rel = v[dp] - v[d.atom]
     k_rel = 0.5 * float(((mc * md / (mc + md))[:, None] * rel**2).sum())
     return k_total - k_rel, k_rel
+
+
+def drude_temperature(top: Topology, k_relative_kjmol: float) -> float:
+    """Temperature (K) of the core–Drude relative motion, three degrees of freedom per pair."""
+    return 2.0 * k_relative_kjmol / (3 * len(top.drude.atom) * BOLTZMANN_KJMOL_K)

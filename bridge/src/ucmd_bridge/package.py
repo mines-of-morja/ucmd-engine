@@ -3,9 +3,9 @@
 Exclusions and 1-4 pairs follow the shortest bond path within a molecule (path length 1-2
 excluded, 3 scaled), as in the engine's force-field provider. Units are the spec's.
 
-Spec 0.2 (proposal of iteration 2, docs/design/polarizability.md §5; read here as the provisional
-format of POL-D1): optional Drude sites per atom, `forcefield.drude` (Thole screening, Li⁺
-Tang–Toennies damping) and `forcefield.lj_species_scale` (K_LJ). A package without them is read
+Spec 0.2 (the 0.2.0 proposal, system-package.md §5.4-5.5): optional Drude sites per atom,
+`forcefield.drude` (Thole screening, Li⁺ Tang–Toennies damping) and `forcefield.lj_species_scale`
+(K_LJ). A package without them is read
 exactly as before. `DrudeSites` and `SpeciesScale` hold them in global indices.
 """
 
@@ -192,8 +192,8 @@ def _drude_sites(doc: dict, ff: dict, atoms: list[dict], atom_types: list[str]) 
             raise ValueError(f"forcefield.drude.damping[{k}]: only form tang-toennies with keys "
                              f"{sorted(DAMPING_KEYS)}")  # fmt: skip
         this = (float(d["b_per_nm"]), float(d["c"]), int(d["order"]))
-        if not (this[0] > 0.0 and this[2] >= 0):
-            raise ValueError(f"forcefield.drude.damping[{k}]: b_per_nm > 0 and order ≥ 0")
+        if not (this[0] > 0.0 and this[1] > 0.0 and this[2] >= 0):
+            raise ValueError(f"forcefield.drude.damping[{k}]: b_per_nm > 0, c > 0, order ≥ 0")
         if tt is not None and this != tt:
             raise ValueError(
                 "forcefield.drude.damping: entries with different (b, c, order) are not "
@@ -203,16 +203,22 @@ def _drude_sites(doc: dict, ff: dict, atoms: list[dict], atom_types: list[str]) 
         for t in d["core_types"]:
             if t not in ff["atom_types"]:
                 raise ValueError(f"forcefield.drude.damping[{k}]: unknown atom type {t!r}")
+            if t in damped_types:
+                raise ValueError(f"E_DRUDE  atom type {t!r} appears in two damping entries")
             damped_types.add(t)
     index, q, kk, m, a = [], [], [], [], []
     for i, atom in enumerate(atoms):
         dr = atom.get("drude")
         if dr is None:
+            if atom_types[i] in damped_types:
+                raise ValueError(f"E_DRUDE  atom {i} is of a damped type but not polarizable")
             continue
         if set(dr) != DRUDE_KEYS:
             raise ValueError(f"atom {i}: a drude block has exactly the keys {sorted(DRUDE_KEYS)}")
         if not (dr["k_kjmol_nm2"] > 0.0 and 0.0 < dr["mass_amu"] < atom["mass_amu"]):
-            raise ValueError(f"atom {i}: drude k > 0 and 0 < mass_amu < the atom's mass")
+            raise ValueError(f"E_DRUDE  atom {i}: k > 0 and 0 < mass_amu < the atom's mass")
+        if not dr["thole_a"] > 0.0:
+            raise ValueError(f"atom {i}: thole_a must be > 0")
         if dr["charge_e"] == 0.0:
             raise ValueError(f"atom {i}: a Drude particle needs a non-zero charge")
         index.append(i)
