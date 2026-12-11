@@ -8,8 +8,8 @@
 //!
 //! **Spec 0.2.0 proposal (provisional, POL-D3e):** packages with `spec_version` 0.2.x may carry
 //! a `drude` block per atom, `forcefield.drude` and `forcefield.lj_species_scale`. These keys
-//! are schema errors in 0.1.x packages. The rules and codes are those of the draft's §5.4, §5.5
-//! and §7 (branch `claude/pol-d1-spec` of the umbrella repository, not yet approved).
+//! are schema errors in 0.1.x packages. The rules and codes are those of the proposal's §5.4, §5.5
+//! and §7 (ADR 0026, umbrella pull request 59; not yet approved).
 
 use crate::elements::atomic_number;
 use crate::error::{ErrorCode, SpecError, non_negative, positive};
@@ -120,9 +120,6 @@ struct DrudeDoc {
     k_kjmol_nm2: f64,
     mass_amu: f64,
     thole_a: f64,
-    #[serde(default)]
-    #[allow(dead_code)]
-    description: Option<String>,
 }
 
 /// `forcefield.drude` (spec 0.2.0 proposal).
@@ -143,9 +140,6 @@ struct DampingDoc {
     b_per_nm: f64,
     c: f64,
     order: u32,
-    #[serde(default)]
-    #[allow(dead_code)]
-    description: Option<String>,
 }
 
 /// One entry of `forcefield.lj_species_scale` (spec 0.2.0 proposal).
@@ -154,9 +148,6 @@ struct DampingDoc {
 struct SpeciesScaleDoc {
     molecule_types: [String; 2],
     epsilon_scale: f64,
-    #[serde(default)]
-    #[allow(dead_code)]
-    description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -533,7 +524,7 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
     };
     // E_PARAMETERS
     let charges_present = check_parameters(&doc)?;
-    // E_DRUDE, E_DRUDE_DAMPING (spec 0.2.0 proposal)
+    // E_DRUDE (spec 0.2.0 proposal)
     check_drude(&doc)?;
     // E_NET_CHARGE
     if periodic && charges_present {
@@ -746,10 +737,10 @@ fn check_drude_schema(doc: &SystemDoc, minor: u32) -> Result<(), SpecError> {
                     .enumerate()
                     .all(|(i, n)| type_name_ok(n) && !names[..i].contains(n))
                 && positive(t.b_per_nm)
-                && non_negative(t.c);
+                && positive(t.c);
             if !ok {
                 return Err(schema(
-                    "damping: form \"tang-toennies\", core_types (distinct, not empty), b_per_nm > 0, c >= 0",
+                    "damping: form \"tang-toennies\", core_types (distinct, not empty), b_per_nm > 0, c > 0",
                     format!("/forcefield/drude/damping/{k}"),
                 ));
             }
@@ -793,7 +784,7 @@ fn check_species_scale(ff: &ForceFieldDoc) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// E_DRUDE and E_DRUDE_DAMPING (spec 0.2.0 proposal, system-package.md §5.4).
+/// E_DRUDE (spec 0.2.0 proposal, system-package.md §5.4).
 fn check_drude(doc: &SystemDoc) -> Result<(), SpecError> {
     let settings = doc.forcefield.as_ref().and_then(|f| f.drude.as_ref());
     let drude = |message: &str, at: String| Err(SpecError::new(ErrorCode::Drude, message, at));
@@ -830,7 +821,7 @@ fn check_drude(doc: &SystemDoc) -> Result<(), SpecError> {
     for (k, t) in damping.iter().enumerate() {
         let bad = |message: String| {
             Err(SpecError::new(
-                ErrorCode::DrudeDamping,
+                ErrorCode::Drude,
                 message,
                 format!("/forcefield/drude/damping/{k}"),
             ))

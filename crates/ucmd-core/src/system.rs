@@ -502,10 +502,8 @@ fn check_drude(
         if let Some(t) = earlier.find(|t| tt.core_types.contains(t)) {
             return Err(bad(format!("atom type {t} is in an earlier entry too")));
         }
-        if !(tt.b_per_nm.is_finite() && tt.b_per_nm > 0.0 && tt.c.is_finite() && tt.c >= 0.0) {
-            return Err(bad(
-                "b_per_nm must be finite and > 0, c finite and >= 0".into()
-            ));
+        if !(tt.b_per_nm.is_finite() && tt.b_per_nm > 0.0 && tt.c.is_finite() && tt.c > 0.0) {
+            return Err(bad("b_per_nm and c must be finite and > 0".into()));
         }
         let first = &settings.damping[0];
         if (tt.b_per_nm, tt.c, tt.order) != (first.b_per_nm, first.c, first.order) {
@@ -882,5 +880,153 @@ mod tests {
             ff.pair(1, 1),
             CombinationRule::LorentzBerthelot.combine(&ff.atom_types[1], &ff.atom_types[1])
         );
+    }
+
+    fn drude(charge_e: f64) -> DrudeParams {
+        DrudeParams {
+            charge_e,
+            k_kjmol_nm2: 418_400.0,
+            mass_amu: 0.4,
+            thole_a: 2.6,
+        }
+    }
+
+    /// Two-atom molecules whose second atom is polarizable; atom types 0 and 1.
+    fn polarizable() -> (MoleculeType, ForceField) {
+        let mut m = diatomic();
+        for (t, a) in m.atoms.iter_mut().enumerate() {
+            (a.charge_e, a.atom_type) = (Some(0.5 - t as f64), Some(t));
+        }
+        m.atoms[1].drude = Some(drude(-1.5));
+        let t = |name: &str| AtomType {
+            name: name.into(),
+            sigma_nm: 0.3,
+            epsilon_kjmol: 0.5,
+        };
+        let ff = ForceField {
+            name: "t".into(),
+            combination_rule: CombinationRule::Geometric,
+            scale_14_lj: 0.5,
+            scale_14_coulomb: 0.5,
+            atom_types: vec![t("a"), t("b")],
+            pair_overrides: vec![],
+            drude: Some(DrudeSettings {
+                thole_screening: TholeScreening::AllDrudePairs,
+                thole_cutoff_nm: 1.2,
+                damping: vec![TangToennies {
+                    core_types: vec![1],
+                    b_per_nm: 45.0,
+                    c: 1.0,
+                    order: 4,
+                }],
+            }),
+            lj_species_scale: vec![SpeciesEpsilonScale {
+                molecule_types: [0, 0],
+                epsilon_scale: 0.5,
+            }],
+        };
+        (m, ff)
+    }
+
+    fn build(m: MoleculeType, ff: ForceField) -> Result<System, SystemError> {
+        System::new("t", vec![m], &[(0, 3)], Some(ff), [false; 3])
+    }
+
+    #[test]
+    fn drude_particles_are_not_atoms() {
+        let (m, ff) = polarizable();
+        let system = build(m, ff).unwrap();
+        assert_eq!((system.n_atoms(), system.n_drude()), (6, 3));
+        assert_eq!(system.n_particles(), 9);
+        let atoms: Vec<usize> = system.drude_sites().iter().map(|d| d.atom).collect();
+        assert_eq!(atoms, [1, 3, 5]);
+        // masses and charges are those of the atoms: total mass, permanent charge
+        assert_eq!(system.masses(), &[1.0, 2.0, 1.0, 2.0, 1.0, 2.0]);
+        assert_eq!(
+            system.charges().unwrap(),
+            &[0.5, -0.5, 0.5, -0.5, 0.5, -0.5]
+        );
+    }
+
+    /// spec/units.md §5 (0.2.0 proposal): α = 1 Å³ with k = 418 400 is |q| = 1.735359 e.
+    #[test]
+    fn polarizability_follows_from_charge_and_spring() {
+        assert!((drude(-1.735359).alpha_nm3() - 1.0e-3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_species_scale_is_symmetric_and_defaults_to_one() {
+        let (_, mut ff) = polarizable();
+        ff.lj_species_scale = vec![SpeciesEpsilonScale {
+            molecule_types: [2, 0],
+            epsilon_scale: 0.3,
+        }];
+        assert_eq!(ff.species_epsilon_scale(0, 2), 0.3);
+        assert_eq!(ff.species_epsilon_scale(2, 0), 0.3);
+        assert_eq!(ff.species_epsilon_scale(0, 0), 1.0);
+    }
+
+    #[test]
+    fn bad_drude_data_is_refused() {
+        let nan = f64::NAN;
+        for bad in [
+            drude(0.0),
+            drude(nan),
+            DrudeParams {
+                k_kjmol_nm2: nan,
+                ..drude(1.0)
+            },
+            DrudeParams {
+                k_kjmol_nm2: 0.0,
+                ..drude(1.0)
+            },
+            DrudeParams {
+                mass_amu: 2.0,
+                ..drude(1.0)
+            }, // the whole atom
+            DrudeParams {
+                mass_amu: nan,
+                ..drude(1.0)
+            },
+            DrudeParams {
+                thole_a: -1.0,
+                ..drude(1.0)
+            },
+        ] {
+            let (mut m, ff) = polarizable();
+            m.atoms[1].drude = Some(bad);
+            let error = build(m, ff).unwrap_err();
+            assert!(matches!(error, SystemError::BadDrude { .. }), "{error}");
+        }
+        let edit = |f: &dyn Fn(&mut MoleculeType, &mut ForceField)| {
+            let (mut m, mut ff) = polarizable();
+            f(&mut m, &mut ff);
+            build(m, ff).unwrap_err()
+        };
+        let settings = |f: fn(&mut DrudeSettings)| edit(&|_, ff| f(ff.drude.as_mut().unwrap()));
+        for error in [
+            edit(&|_, ff| ff.drude = None),
+            edit(&|m, _| m.atoms[1].drude = None),
+            settings(|d| d.thole_cutoff_nm = f64::NAN),
+            settings(|d| d.damping[0].core_types = vec![0]), // not polarizable
+            settings(|d| d.damping[0].core_types = vec![7]),
+            settings(|d| d.damping[0].core_types = vec![]),
+            settings(|d| d.damping[0].b_per_nm = 0.0),
+            settings(|d| d.damping[0].c = f64::NAN),
+            settings(|d| d.damping.push(d.damping[0].clone())),
+        ] {
+            assert!(matches!(error, SystemError::BadDrudeSettings(_)), "{error}");
+        }
+        for error in [
+            edit(&|_, ff| ff.lj_species_scale[0].molecule_types = [0, 1]),
+            edit(&|_, ff| ff.lj_species_scale[0].epsilon_scale = -0.1),
+            edit(&|_, ff| ff.lj_species_scale[0].epsilon_scale = f64::NAN),
+            edit(&|_, ff| ff.lj_species_scale.push(ff.lj_species_scale[0].clone())),
+        ] {
+            assert!(
+                matches!(error, SystemError::BadSpeciesScale { .. }),
+                "{error}"
+            );
+        }
     }
 }

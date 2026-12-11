@@ -379,6 +379,66 @@ mod tests {
         ));
     }
 
+    /// Drude particles: the provider gets and returns the atoms, then the Drude particles.
+    #[test]
+    fn guarded_counts_drude_particles() {
+        use ucmd_core::{
+            AtomType, CombinationRule, DrudeParams, DrudeSettings, ForceField, TholeScreening,
+        };
+        let mut molecule_types = system(2).molecule_types;
+        let atom = &mut molecule_types[0].atoms[0];
+        (atom.charge_e, atom.atom_type) = (Some(0.0), Some(0));
+        atom.drude = Some(DrudeParams {
+            charge_e: -1.0,
+            k_kjmol_nm2: 1.0,
+            mass_amu: 0.1,
+            thole_a: 1.0,
+        });
+        let ff = ForceField {
+            name: "t".into(),
+            combination_rule: CombinationRule::Geometric,
+            scale_14_lj: 0.5,
+            scale_14_coulomb: 0.5,
+            atom_types: vec![AtomType {
+                name: "x".into(),
+                sigma_nm: 0.3,
+                epsilon_kjmol: 0.0,
+            }],
+            pair_overrides: vec![],
+            drude: Some(DrudeSettings {
+                thole_screening: TholeScreening::AllDrudePairs,
+                thole_cutoff_nm: 1.0,
+                damping: vec![],
+            }),
+            lj_species_scale: vec![],
+        };
+        let polarizable =
+            System::new("t", molecule_types, &[(0, 2)], Some(ff), [false; 3]).unwrap();
+        let evaluate = |fake: Fake, n: usize| {
+            let mut guarded = Guarded::new(fake);
+            guarded.initialize(&polarizable).unwrap();
+            let request = EvalRequest {
+                need_virial: false,
+                ..EvalRequest::everything()
+            };
+            let mut out = ForceResult::default();
+            guarded.evaluate(&vec![Vec3::ZERO; n], None, &request, &mut out)
+        };
+        assert!(evaluate(Fake::good(1.0), 4).is_ok());
+        assert!(matches!(
+            evaluate(Fake::good(1.0), 2),
+            Err(ForceError::InvalidInput(_))
+        ));
+        let atoms_only = Fake {
+            n_forces: Some(2),
+            ..Fake::good(1.0)
+        };
+        assert!(matches!(
+            evaluate(atoms_only, 4),
+            Err(ForceError::Contract(_))
+        ));
+    }
+
     #[test]
     fn composite_sums_children_and_prefixes_terms() {
         let mut composite = Composite::new("ff");

@@ -21,11 +21,9 @@ pub enum ErrorCode {
     PairOverride,
     /// A species ε scale repeats a pair of molecule types (spec 0.2.0 proposal).
     SpeciesScale,
-    /// Drude blocks and `forcefield.drude` do not match, or a Drude mass is too large (spec
-    /// 0.2.0 proposal).
+    /// Drude blocks and `forcefield.drude` do not match, a Drude mass is too large, or the
+    /// damping entries break a rule (spec 0.2.0 proposal).
     Drude,
-    /// Contradicting Drude damping entries (spec 0.2.0 proposal).
-    DrudeDamping,
     /// Interaction index out of range or repeated.
     Index,
     /// `atom_count` does not match the components.
@@ -65,7 +63,6 @@ impl ErrorCode {
             Self::PairOverride => "E_PAIR_OVERRIDE",
             Self::SpeciesScale => "E_SPECIES_SCALE",
             Self::Drude => "E_DRUDE",
-            Self::DrudeDamping => "E_DRUDE_DAMPING",
             Self::Index => "E_INDEX",
             Self::AtomCount => "E_ATOM_COUNT",
             Self::Cell => "E_CELL",
