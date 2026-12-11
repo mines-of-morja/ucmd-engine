@@ -192,6 +192,7 @@ mod tests {
             mass_amu: 1.0,
             charge_e: None,
             atom_type: None,
+            drude: None,
         };
         let mtype = MoleculeType {
             name: "X".into(),
@@ -249,6 +250,7 @@ mod tests {
                 mass_amu: 1.0,
                 charge_e: None,
                 atom_type: None,
+                drude: None,
             }],
             bonds: vec![],
             angles: vec![],

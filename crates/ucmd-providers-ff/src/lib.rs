@@ -146,6 +146,11 @@ fn convert(system: &System) -> Result<ff::System, ForceError> {
             "pair overrides (spec 0.1.2) are not supported; use the provider kind \"force-field\"",
         ));
     }
+    if params.drude.is_some() || !params.lj_species_scale.is_empty() {
+        return Err(unsupported(
+            "Drude particles and lj_species_scale (spec 0.2) are not supported; use the provider kind \"force-field\"",
+        ));
+    }
     let mut molecule_types = Vec::with_capacity(system.molecule_types.len());
     for m in &system.molecule_types {
         let mut atoms = Vec::with_capacity(m.atoms.len());

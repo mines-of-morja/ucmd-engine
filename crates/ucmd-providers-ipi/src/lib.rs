@@ -591,6 +591,12 @@ impl ForceProvider for IpiProvider {
                 "i-PI timeout_ms must be > 0".into(),
             ));
         }
+        if system.n_drude() > 0 {
+            // the protocol carries atoms only (spec 0.2 draft, force-provider.md)
+            return Err(ForceError::Unsupported(
+                "i-PI providers cannot serve a package with Drude particles".into(),
+            ));
+        }
         self.close();
         self.atom_count = Some(system.n_atoms());
         self.periodic = system.is_periodic();

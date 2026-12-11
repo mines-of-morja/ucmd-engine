@@ -18,8 +18,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
-use ucmd_core::State;
 use ucmd_core::units::{BAR_PER_KJMOL_NM3, PS_PER_FS};
+use ucmd_core::{State, System};
 use ucmd_force::{EvalRequest, ForceProvider, ForceResult, Guarded, Observer};
 use ucmd_io::{
     MachineProfile, Package, RunConfig, SpecError, ThermostatSection, load_run_config, read_package,
@@ -105,9 +105,20 @@ enum Command {
     Singlepoint {
         /// The run configuration.
         run_toml: PathBuf,
-        /// Also write the forces (kJ mol⁻¹ nm⁻¹) as NPY.
+        /// Also write the forces on the atoms (kJ mol⁻¹ nm⁻¹) as NPY. The force on a polarizable
+        /// atom is the sum of the forces on its core and its Drude particle.
         #[arg(long)]
         forces: Option<PathBuf>,
+        /// Evaluate these positions (nm, NPY float64) instead of the package's: the atoms and,
+        /// for a polarizable package, then the Drude particles in the order of their atoms.
+        #[arg(long)]
+        positions: Option<PathBuf>,
+        /// Polarizable package without --positions: put every Drude particle on its core.
+        #[arg(long, conflicts_with = "positions")]
+        drude_at_cores: bool,
+        /// Also write the forces on all particles, atoms (cores) and then Drude particles, as NPY.
+        #[arg(long)]
+        particle_forces: Option<PathBuf>,
     },
 }
 
@@ -120,7 +131,19 @@ fn main() -> ExitCode {
             restart,
             force,
         } => run(&run_toml, restart.as_deref(), force),
-        Command::Singlepoint { run_toml, forces } => singlepoint(&run_toml, forces.as_deref()),
+        Command::Singlepoint {
+            run_toml,
+            forces,
+            positions,
+            drude_at_cores,
+            particle_forces,
+        } => singlepoint(
+            &run_toml,
+            positions.as_deref(),
+            drude_at_cores,
+            forces.as_deref(),
+            particle_forces.as_deref(),
+        ),
         Command::Minimize {
             run_toml,
             out,
@@ -225,9 +248,40 @@ fn setup(run_toml: &Path) -> Result<Setup> {
     })
 }
 
-fn singlepoint(run_toml: &Path, forces_out: Option<&Path>) -> Result<()> {
+/// The engine's own dynamics, minimizer and rerun move atoms only.
+fn refuse_drude(system: &System, what: &str) -> Result<()> {
+    if system.n_drude() > 0 {
+        bail!(
+            "E_UNSUPPORTED  {what} of a package with Drude particles is not implemented in this backend (single points are: `ucmd singlepoint`)"
+        );
+    }
+    Ok(())
+}
+
+fn singlepoint(
+    run_toml: &Path,
+    positions: Option<&Path>,
+    drude_at_cores: bool,
+    forces_out: Option<&Path>,
+    particle_forces_out: Option<&Path>,
+) -> Result<()> {
     let s = setup(run_toml)?;
     let state = &s.package.state;
+    let system = &s.package.system;
+    let positions = match positions {
+        Some(path) => {
+            ucmd_io::npy::read_vec3_array(path, system.n_particles()).map_err(|e| anyhow!("{e}"))?
+        }
+        None if system.n_drude() > 0 && !drude_at_cores => bail!(
+            "the package has {} Drude particles: give all particle positions with --positions, or --drude-at-cores",
+            system.n_drude()
+        ),
+        None => {
+            let mut x = state.positions.clone();
+            x.extend(system.drude_sites().iter().map(|d| state.positions[d.atom]));
+            x
+        }
+    };
     let mut provider = Guarded::new(registry::make_providers(&s.config, state)?);
     provider
         .initialize(&s.package.system)
@@ -238,7 +292,7 @@ fn singlepoint(run_toml: &Path, forces_out: Option<&Path>) -> Result<()> {
         ..EvalRequest::everything()
     };
     provider
-        .evaluate(&state.positions, state.cell.as_ref(), &request, &mut out)
+        .evaluate(&positions, state.cell.as_ref(), &request, &mut out)
         .map_err(|e| anyhow!("{e}"))?;
     let virial = out.virial.map(|w| {
         (0..3)
@@ -255,6 +309,7 @@ fn singlepoint(run_toml: &Path, forces_out: Option<&Path>) -> Result<()> {
     let report = serde_json::json!({
         "system": s.package.system.name,
         "atoms": s.package.system.n_atoms(),
+        "drude_particles": system.n_drude(),
         "energy_kjmol": out.energy,
         "energy_terms_kjmol": out.energy_terms.iter().map(|(n, e)| (n.clone(), *e)).collect::<std::collections::BTreeMap<_, _>>(),
         "virial_kjmol": virial,
@@ -263,8 +318,19 @@ fn singlepoint(run_toml: &Path, forces_out: Option<&Path>) -> Result<()> {
         "engine": format!("ucmd {VERSION} ({GIT_HASH})"),
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
-    if let Some(path) = forces_out {
+    if let Some(path) = particle_forces_out {
         ucmd_io::npy::write_vec3_array(path, &out.forces)?;
+    }
+    if let Some(path) = forces_out {
+        let mut on_atoms = out.forces[..system.n_atoms()].to_vec();
+        for (d, f) in system
+            .drude_sites()
+            .iter()
+            .zip(&out.forces[system.n_atoms()..])
+        {
+            on_atoms[d.atom] += *f;
+        }
+        ucmd_io::npy::write_vec3_array(path, &on_atoms)?;
     }
     Ok(())
 }
@@ -275,6 +341,7 @@ fn minimize(run_toml: &Path, out: &Path, max_force: f64, max_steps: u64) -> Resu
         bail!("{} exists; choose a new directory", out.display());
     }
     let s = setup(run_toml)?;
+    refuse_drude(&s.package.system, "minimization")?;
     let state = &s.package.state;
     let mut provider = Guarded::new(registry::make_providers(&s.config, state)?);
     provider
@@ -496,11 +563,16 @@ fn run_external_backend(
     let state = &s.package.state;
     let mut rng = stream(s.config.run.seed, STREAM_CONFORMANCE);
     let mut noise = || CONFORMANCE_DISPLACEMENT_NM * ucmd_md::random::standard_normal(&mut rng);
-    let positions: Vec<ucmd_core::Vec3> = state
+    let mut positions: Vec<ucmd_core::Vec3> = state
         .positions
         .iter()
         .map(|r| *r + ucmd_core::Vec3::new(noise(), noise(), noise()))
         .collect();
+    // Drude particles follow the atoms, each displaced from its (displaced) core; the arrays in
+    // the hand-off hold all particles in that order.
+    for d in s.package.system.drude_sites() {
+        positions.push(positions[d.atom] + ucmd_core::Vec3::new(noise(), noise(), noise()));
+    }
     let mut provider = Guarded::new(registry::make_providers(&s.config, state)?);
     provider
         .initialize(&s.package.system)
@@ -525,6 +597,8 @@ fn run_external_backend(
         "energy_kjmol": out.energy,
         "cell_nm": cell,
         "displacement_nm": CONFORMANCE_DISPLACEMENT_NM,
+        "atoms": s.package.system.n_atoms(),
+        "drude_particles": s.package.system.n_drude(),
         "tolerance_energy_relative": 1e-6,
         "tolerance_force_relative": 1e-5,
         "engine": format!("ucmd {VERSION} ({GIT_HASH})"),
@@ -581,6 +655,7 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
         return run_external_backend(&s, run_toml, restart, force, b);
     }
     let system = &s.package.system;
+    refuse_drude(system, "dynamics")?;
     let checkpoint = restart
         .map(ucmd_io::Checkpoint::read)
         .transpose()
@@ -902,6 +977,7 @@ fn rerun(run_toml: &Path, trajectory: &Path, out: &Path) -> Result<()> {
     use std::io::Write;
     let s = setup(run_toml)?;
     let system = &s.package.system;
+    refuse_drude(system, "rerun")?;
     let reader = ucmd_io::H5mdReader::open(trajectory).map_err(|e| anyhow!("{e}"))?;
     if reader.n_atoms() != system.n_atoms() {
         bail!(

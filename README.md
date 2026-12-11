@@ -40,6 +40,7 @@ ucmd=target/release/ucmd
 $ucmd check path/to/system.ucsys            # validate a package (same codes as ucmd-spec)
 $ucmd check run.toml                         # validate a run configuration and its package
 $ucmd singlepoint run.toml [--forces f.npy]  # energy, terms, virial of the initial state (JSON)
+$ucmd singlepoint run.toml --positions x.npy --particle-forces p.npy  # Drude packages: docs/drude.md
 $ucmd minimize run.toml --out minimized.ucsys  # FIRE until max |F| < 100 kJ/mol/nm (--max-force)
 $ucmd run run.toml                           # run; outputs in [output] of run.toml
 $ucmd run run.toml --restart out/checkpoint.ucchk   # continue bitwise identically

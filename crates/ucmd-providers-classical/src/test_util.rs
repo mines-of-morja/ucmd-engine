@@ -25,6 +25,7 @@ fn carbon(charge: f64) -> AtomTemplate {
         mass_amu: 12.011,
         charge_e: Some(charge),
         atom_type: Some(0),
+        drude: None,
     }
 }
 
@@ -160,6 +161,8 @@ pub fn test_forcefield() -> ForceField {
             epsilon_kjmol: 0.276,
         }],
         pair_overrides: vec![],
+        drude: None,
+        lj_species_scale: vec![],
     }
 }
 

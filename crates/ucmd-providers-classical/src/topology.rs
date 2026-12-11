@@ -96,6 +96,53 @@ impl PairTopology {
         }
     }
 
+    /// The topology of the particles of a system with Drude particles: every exclusion and 1-4
+    /// pair of two atoms holds for all pairs of their cores and Drude particles, and a core and
+    /// its own Drude particle are excluded (spec 0.2.0 proposal, system-package.md §5.4).
+    /// `drude_of[i]` is the particle index of atom i's Drude particle.
+    pub fn with_drude_particles(&self, drude_of: &[Option<usize>], n_particles: usize) -> Self {
+        let particles = |i: u32| {
+            [Some(i as usize), drude_of[i as usize]]
+                .into_iter()
+                .flatten()
+        };
+        let expand = |pairs: &[[u32; 2]]| -> Vec<[u32; 2]> {
+            pairs
+                .iter()
+                .flat_map(|&[i, j]| {
+                    particles(i).flat_map(move |a| particles(j).map(move |b| (a, b)))
+                })
+                .map(|(a, b)| [a.min(b) as u32, a.max(b) as u32])
+                .collect()
+        };
+        let mut excluded = expand(&self.excluded);
+        excluded.extend(
+            drude_of
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| d.map(|d| [i as u32, d as u32])),
+        );
+        let pairs14 = expand(&self.pairs14);
+        let mut partners: Vec<Vec<u32>> = vec![Vec::new(); n_particles];
+        for &[a, b] in excluded.iter().chain(&pairs14) {
+            partners[a as usize].push(b);
+            partners[b as usize].push(a);
+        }
+        let mut skip_start = vec![0];
+        let mut skip = Vec::new();
+        for mut list in partners {
+            list.sort_unstable();
+            skip.extend_from_slice(&list);
+            skip_start.push(skip.len() as u32);
+        }
+        Self {
+            skip_start,
+            skip,
+            excluded,
+            pairs14,
+        }
+    }
+
     /// True if the normal pair loop must skip (i, j): same molecule, bond distance ≤ 3.
     pub fn skips(&self, i: usize, j: usize) -> bool {
         let (start, end) = (self.skip_start[i] as usize, self.skip_start[i + 1] as usize);

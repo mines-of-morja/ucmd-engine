@@ -181,6 +181,7 @@ fn system(n: usize, periodic: bool) -> System {
         mass_amu: 1.0,
         charge_e: None,
         atom_type: None,
+        drude: None,
     };
     let molecule = MoleculeType {
         name: "X".into(),
