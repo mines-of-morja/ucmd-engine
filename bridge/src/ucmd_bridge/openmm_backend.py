@@ -28,7 +28,9 @@
 - **Drude particles (spec 0.2.0 proposal, POL-D3):** the model of `drude.py` with OpenMM's
   DrudeNoseHooverIntegrator (dual Nosé–Hoover, run.toml `[drude]`), or velocity Verlet without a
   thermostat. The hard wall is off: OpenMM reflects Drude particles without reporting it, and the
-  spec refuses a wall that is not counted. The conformance check needs a reference single point
+  spec refuses a wall that is not counted. A fresh run starts with the Drude particles relaxed
+  in the field of the atoms (drude.relax_drudes: from the cores, the Drude thermostat diverges
+  in a large system). The conformance check needs a reference single point
   in the extended order (atoms, then Drude particles); without one the run is refused unless
   `[drude] bridge_only = true`.
 - **Outputs** in the spec formats (thermo table, H5MD or extended XYZ), restartable from this
@@ -61,6 +63,7 @@ from .drude import (
     core_drude_distances,
     drude_temperature,
     kinetic_parts,
+    relax_drudes,
     start_positions,
     start_velocities,
 )
@@ -391,6 +394,8 @@ def drude_provenance(plan: Plan, integrator, bridge_only: bool) -> dict:
         )
     return {
         "drude_dynamics": dynamics,
+        "drude_start": "Drude particles relaxed on the CPU platform with the atoms fixed, at rest "
+        "relative to their cores",
         "drude_conformance": "NOT CHECKED: bridge-only run ([drude] bridge_only = true)"
         if bridge_only
         else "checked",
@@ -531,7 +536,10 @@ def run(args: argparse.Namespace) -> int:
         if periodic:
             context.setPeriodicBoxVectors(*(mm.Vec3(*row) for row in top.cell_nm))
         start = top.positions_nm
-        context.setPositions(start if top.drude is None else start_positions(top, start))
+        if top.drude is not None:
+            cpu = args.platform if args.platform == "Reference" else "CPU"
+            start = relax_drudes(system, top, start_positions(top, start), cpu, top.cell_nm)
+        context.setPositions(start)
         if plan.velocities is not None:
             context.setVelocitiesToTemperature(
                 float(plan.velocities["temperature_K"]), plan.seed % 2**31

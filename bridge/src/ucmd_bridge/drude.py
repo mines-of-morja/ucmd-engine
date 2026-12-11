@@ -45,6 +45,8 @@ import openmm as mm
 from .constants import BOLTZMANN_KJMOL_K, COULOMB_KJMOL_NM_E2
 from .package import Topology
 
+RELAX_FORCE_KJMOL_NM = 10.0  # RMS force at which the Drude start counts as relaxed (OpenMM's)
+
 
 def tt_polynomial(order: int, x: str = "br") -> str:
     """Σ_{N=0}^{order} x^N/N! as an OpenMM expression."""
@@ -191,9 +193,42 @@ def drude_forces(top: Topology, parts, cutoff_nm: float | None) -> list[mm.Force
 
 
 def start_positions(top: Topology, positions_nm: np.ndarray) -> np.ndarray:
-    """All particle positions from the atom positions: each Drude particle on its core, the
-    start state of spec 0.2 (run-config.md `[drude]`)."""
+    """All particle positions from the atom positions, each Drude particle on its core."""
     return np.vstack([positions_nm, positions_nm[top.drude.atom]])
+
+
+def relax_drudes(system: mm.System, top: Topology, positions: np.ndarray, platform: str = "CPU",
+                 box=None) -> np.ndarray:  # fmt: skip
+    """Drude particles moved from `positions` to their energy minimum, the atoms held fixed:
+    L-BFGS in a copy of the system in which every atom is massless, which OpenMM's minimizer
+    keeps in place. On the CPU (or Reference) platform also for a GPU run, so that no GPU
+    reordering of identical molecules can relabel atoms.
+
+    Why a run needs it: from the cores (zero separation, what the 0.2.0 proposal says) the Drude
+    particles fall into their field, the relative motion reaches about 80 K within 1 fs, and with
+    3708 Drude particles OpenMM's 1 K Nosé–Hoover chain (length 3, 0.05 ps) drives itself to NaN
+    within 22 steps (validation/pol-d3-drude). Relaxed, it starts below 1 K and runs.
+    """
+    n = top.n_atoms
+    fixed = mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(system))
+    for i in range(n):
+        fixed.setParticleMass(i, 0.0)
+    for k in reversed(range(fixed.getNumForces())):  # no barostat or COM remover in a minimizer
+        if isinstance(fixed.getForce(k), (mm.MonteCarloBarostat, mm.CMMotionRemover)):
+            fixed.removeForce(k)
+    context = mm.Context(
+        fixed, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName(platform)
+    )  # fmt: skip
+    if box is not None:
+        context.setPeriodicBoxVectors(*(mm.Vec3(*row) for row in box))
+    start = np.asarray(positions)
+    context.setPositions(start)
+    mm.LocalEnergyMinimizer.minimize(context, RELAX_FORCE_KJMOL_NM, 500)
+    out = context.getState(getPositions=True).getPositions(asNumpy=True)
+    out = np.asarray(out.value_in_unit(mm.unit.nanometer))
+    if not np.isfinite(out).all() or np.abs(out[:n] - start[:n]).max() > 1e-5:
+        raise RuntimeError("the Drude relaxation moved an atom or diverged")
+    return np.vstack([start[:n], start[top.drude.atom] + out[n:] - out[top.drude.atom]])
 
 
 def start_velocities(top: Topology, atom_velocities_nm_ps: np.ndarray) -> np.ndarray:

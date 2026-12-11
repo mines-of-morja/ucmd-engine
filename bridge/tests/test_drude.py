@@ -22,6 +22,7 @@ from ucmd_bridge.drude import (
     atom_velocities,
     drude_temperature,
     kinetic_parts,
+    relax_drudes,
     start_positions,
     start_velocities,
 )
@@ -396,14 +397,16 @@ def masses_of(system: mm.System) -> np.ndarray:
     return np.array([system.getParticleMass(i)._value for i in range(system.getNumParticles())])
 
 
-def relaxed(top: Topology, system: mm.System) -> np.ndarray:
-    """The Drude particles at their energy minimum, the atoms held (massless) at theirs."""
-    fixed = mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(system))
-    for i in range(top.n_atoms):
-        fixed.setParticleMass(i, 0.0)
-    c = context(fixed, start_positions(top, top.positions_nm))
-    mm.LocalEnergyMinimizer.minimize(c, 1e-3, 0)
-    return np.asarray(c.getState(getPositions=True).getPositions(asNumpy=True)._value)
+def test_the_relaxed_start_is_the_drude_minimum_at_fixed_atoms() -> None:
+    top = load(FIXTURE)
+    system, _ = build_system(top, PERIODIC)
+    start = start_positions(top, top.positions_nm)
+    x = relax_drudes(system, top, start, "Reference", top.cell_nm)
+    assert np.array_equal(x[:28], top.positions_nm)
+    before, after = context(system, start), context(system, x)
+    assert energy(after) < energy(before)
+    rms = math.sqrt((forces(after)[28:] ** 2).mean())
+    assert rms < 10.0 < math.sqrt((forces(before)[28:] ** 2).mean())
 
 
 def test_nve_of_the_extended_system_conserves_energy(tmp_path: Path) -> None:
@@ -413,7 +416,7 @@ def test_nve_of_the_extended_system_conserves_energy(tmp_path: Path) -> None:
     top = load(package(tmp_path))
     system, _ = build_system(top, CLUSTER)
     masses = masses_of(system)
-    x = relaxed(top, system)
+    x = relax_drudes(system, top, start_positions(top, top.positions_nm), "Reference")
     rng = np.random.default_rng(3)
     v = rng.normal(size=(top.n_atoms, 3)) * np.sqrt(8.314e-3 * 300 / top.masses_amu)[:, None]
     v = start_velocities(top, v - (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum())
@@ -538,8 +541,11 @@ def test_a_drude_run_writes_cores_only(tmp_path: Path, capsys) -> None:
     names, rows = thermo(tmp_path)
     assert names[-2:] == ["drude_temperature_K", "drude_max_distance_nm"]
     assert rows[:, 0].tolist() == [0, 10, 20, 30, 40]
-    assert rows[0, -2] == pytest.approx(0.0, abs=1e-6) and rows[0, -1] < 1e-7  # on the cores
-    assert 0.0 < rows[-1, -1] < 0.03
+    # the start: at rest relative to the cores and relaxed, so the relative motion stays cold
+    # (from the cores it reaches about 40 K here, and NaN in a system of 10 000 particles)
+    assert rows[0, -2] == pytest.approx(0.0, abs=1e-6)
+    assert rows[:, -2].max() < 3.0
+    assert rows[:, -1].min() > 1e-3 and rows[:, -1].max() < 0.03
     top = load(FIXTURE)
     with h5py.File(tmp_path / "out/trajectory.h5") as f:
         for name in ("position", "velocity", "force"):
@@ -548,8 +554,10 @@ def test_a_drude_run_writes_cores_only(tmp_path: Path, capsys) -> None:
         np.testing.assert_allclose(f["particles/all/charge"], top.charges_e)
         attrs = dict(f["parameters/ucmd/backend"].attrs)
         # the force on an atom is the one on its core and its Drude particle (spec §5.4)
-        c = context(build_system(top, PERIODIC)[0], start_positions(top, top.positions_nm))
-        full = forces(c)
+        np.testing.assert_allclose(f["particles/all/position/value"][0], top.positions_nm)
+        system = build_system(top, PERIODIC)[0]
+        x = relax_drudes(system, top, start_positions(top, top.positions_nm), box=top.cell_nm)
+        full = forces(context(system, x))
         expected = full[:28].copy()
         expected[top.drude.atom] += full[28:]
         got = f["particles/all/force/value"][0]
