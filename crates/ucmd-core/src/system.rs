@@ -1,6 +1,12 @@
 //! The immutable system: molecule types, their instances, per-atom properties and optional
 //! force-field parameters (spec/system-package.md). Built once by `ucmd-io`; never changed
 //! during a run (CLAUDE.md invariant 5).
+//!
+//! **Drude particles** (spec 0.2.0 proposal, POL-D3e) are auxiliary sites, not atoms: an atom
+//! with a [`DrudeParams`] block carries one Drude particle. Atom count, canonical atom order and
+//! every per-atom array ([`System::masses`], [`System::charges`]) stay cores-only; `charges`
+//! are the permanent charges q′ and `masses` the total atomic masses. Kernels that model the
+//! Drude particles append them after the atoms ([`System::n_particles`], [`System::drude_sites`]).
 
 /// Lennard-Jones combination rule (spec/system-package.md §5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +40,76 @@ pub struct AtomType {
     pub epsilon_kjmol: f64,
 }
 
+/// The Drude oscillator of one atom (spec 0.2.0 proposal).
+///
+/// The atom keeps its permanent charge q′ (`AtomTemplate::charge_e`) and its total mass. The
+/// core carries the charge q′ − q_DP and the mass m − m_D; the Drude particle carries q_DP and
+/// m_D and is bound to the core by U = ½ k_D d², d the core–Drude distance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrudeParams {
+    /// Charge q_DP of the Drude particle in e (non-zero; negative in OPLS&Pol).
+    pub charge_e: f64,
+    /// Spring constant k_D of U = ½ k_D d², in kJ mol⁻¹ nm⁻².
+    pub k_kjmol_nm2: f64,
+    /// Mass m_D of the Drude particle in amu, taken from the atom's mass.
+    pub mass_amu: f64,
+    /// Thole damping parameter a (dimensionless); pairs use the mean of their two values.
+    pub thole_a: f64,
+}
+
+impl DrudeParams {
+    /// Isotropic polarizability α = k_e q_DP² / k_D in nm³ (k_e the Coulomb constant).
+    pub fn alpha_nm3(&self) -> f64 {
+        crate::units::COULOMB_KJMOL_NM_E2 * self.charge_e * self.charge_e / self.k_kjmol_nm2
+    }
+}
+
+/// Which Drude dipole pairs get Thole screening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TholeScreening {
+    /// Every pair of Drude dipoles on different atoms within the Thole cutoff, regardless of
+    /// connectivity (OPLS&Pol, Wang & Wu 2026, SI Eq. 15–16): the dipole–dipole part of the
+    /// pair's Coulomb energy becomes S(r)·k_e q_i q_j / r with weight 1, also for excluded and
+    /// 1-4 pairs (LAMMPS `pair_style thole`; OpenMM `DrudeForce` screened pairs).
+    AllDrudePairs,
+}
+
+/// Tang–Toennies damping of the permanent-charge–dipole interactions of some atom types
+/// (OPLS&Pol SI Eq. 17, for Li⁺): f(r) = 1 − c·exp(−b r)·Σ_{n=0}^{order} (b r)ⁿ/n!.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TangToennies {
+    /// Atom types whose Drude pairs are damped, as indices into [`ForceField::atom_types`].
+    pub core_types: Vec<usize>,
+    /// b in nm⁻¹.
+    pub b_per_nm: f64,
+    /// c (dimensionless).
+    pub c: f64,
+    /// Highest power N of the sum.
+    pub order: u32,
+}
+
+/// Global settings of the Drude model (`forcefield.drude`, spec 0.2.0 proposal).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrudeSettings {
+    /// Thole screening rule.
+    pub thole_screening: TholeScreening,
+    /// Cutoff of the Thole and Tang–Toennies pair terms in nm, applied to the distance of each
+    /// pair of particles.
+    pub thole_cutoff_nm: f64,
+    /// Tang–Toennies damping entries; an atom type appears in at most one.
+    pub damping: Vec<TangToennies>,
+}
+
+/// A scale of the LJ well depth ε for every pair of atoms of two molecule types (OPLS&Pol's
+/// pair-specific K_LJ, SI Eq. 14; `forcefield.lj_species_scale`, spec 0.2.0 proposal).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeciesEpsilonScale {
+    /// The two molecule types (indices into [`System::molecule_types`]); unordered, may be equal.
+    pub molecule_types: [usize; 2],
+    /// Factor on ε (dimensionless, ≥ 0).
+    pub epsilon_scale: f64,
+}
+
 /// Global force-field settings of a parameterized package.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForceField {
@@ -50,6 +126,11 @@ pub struct ForceField {
     /// Lennard-Jones parameters for single type pairs that replace the combination rule
     /// (spec 0.1.2, system-package.md §5.2). Each unordered pair appears at most once.
     pub pair_overrides: Vec<PairOverride>,
+    /// Drude model settings; present if and only if some atom has a Drude particle.
+    pub drude: Option<DrudeSettings>,
+    /// ε scales by pair of molecule types; each unordered pair at most once. Pairs not listed
+    /// keep ε. Applies to every LJ pair between the two types (normal, 1-4 and the tail).
+    pub lj_species_scale: Vec<SpeciesEpsilonScale>,
 }
 
 /// Lennard-Jones parameters of one pair of atom types, instead of the combination rule.
@@ -101,6 +182,15 @@ impl ForceField {
                     .combine(&self.atom_types[a], &self.atom_types[b])
             })
     }
+
+    /// The ε scale (dimensionless) of LJ pairs between atoms of molecule types `a` and `b`;
+    /// 1 if the pair is not listed.
+    pub fn species_epsilon_scale(&self, a: usize, b: usize) -> f64 {
+        self.lj_species_scale
+            .iter()
+            .find(|s| s.molecule_types == [a, b] || s.molecule_types == [b, a])
+            .map_or(1.0, |s| s.epsilon_scale)
+    }
 }
 
 /// One atom of a molecule type.
@@ -116,6 +206,8 @@ pub struct AtomTemplate {
     pub charge_e: Option<f64>,
     /// Index into [`ForceField::atom_types`], if parameterized.
     pub atom_type: Option<usize>,
+    /// The atom's Drude oscillator, if it is polarizable (spec 0.2.0 proposal).
+    pub drude: Option<DrudeParams>,
 }
 
 /// Bond energy term (spec/system-package.md §5.3).
@@ -284,6 +376,153 @@ pub enum SystemError {
         /// Description.
         what: String,
     },
+    /// A Drude block of an atom is out of range or lacks what it needs.
+    #[error("Drude particle of atom {atom} of {molecule_type:?}: {what}")]
+    BadDrude {
+        /// Molecule type name.
+        molecule_type: String,
+        /// Atom index within the type.
+        atom: usize,
+        /// Description.
+        what: String,
+    },
+    /// `forcefield.drude` is missing, superfluous or out of range.
+    #[error("Drude settings: {0}")]
+    BadDrudeSettings(String),
+    /// An ε scale names a missing molecule type, repeats a pair or is out of range.
+    #[error("lj_species_scale {index}: {what}")]
+    BadSpeciesScale {
+        /// Index into [`ForceField::lj_species_scale`].
+        index: usize,
+        /// Description.
+        what: String,
+    },
+}
+
+/// A Drude particle of the system: the atom it belongs to and its parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrudeSite {
+    /// Global (canonical) index of the core atom.
+    pub atom: usize,
+    /// Charge, spring, mass and Thole parameter.
+    pub params: DrudeParams,
+}
+
+fn check_species_scale(ff: &ForceField, n_molecule_types: usize) -> Result<(), SystemError> {
+    for (index, s) in ff.lj_species_scale.iter().enumerate() {
+        let bad = |what: String| SystemError::BadSpeciesScale { index, what };
+        if s.molecule_types.iter().any(|&m| m >= n_molecule_types) {
+            return Err(bad(format!(
+                "molecule types {:?}, but there are {n_molecule_types}",
+                s.molecule_types
+            )));
+        }
+        if !(s.epsilon_scale.is_finite() && s.epsilon_scale >= 0.0) {
+            return Err(bad(format!(
+                "epsilon_scale must be finite and >= 0, got {}",
+                s.epsilon_scale
+            )));
+        }
+        let [a, b] = s.molecule_types;
+        if ff.lj_species_scale[..index]
+            .iter()
+            .any(|p| p.molecule_types == [a, b] || p.molecule_types == [b, a])
+        {
+            return Err(bad(format!("repeats the pair {:?}", s.molecule_types)));
+        }
+    }
+    Ok(())
+}
+
+/// Ranges of every Drude block, and the rule that `forcefield.drude` is present if and only if
+/// some atom is polarizable.
+fn check_drude(
+    molecule_types: &[MoleculeType],
+    forcefield: Option<&ForceField>,
+    has_charges: bool,
+) -> Result<(), SystemError> {
+    let mut any = false;
+    for mtype in molecule_types {
+        for (atom, a) in mtype.atoms.iter().enumerate() {
+            let Some(d) = &a.drude else { continue };
+            any = true;
+            let bad = |what: &str| SystemError::BadDrude {
+                molecule_type: mtype.name.clone(),
+                atom,
+                what: what.into(),
+            };
+            if !(d.charge_e.is_finite() && d.charge_e != 0.0) {
+                return Err(bad("charge_e must be finite and non-zero"));
+            }
+            if !(d.k_kjmol_nm2.is_finite() && d.k_kjmol_nm2 > 0.0) {
+                return Err(bad("k_kjmol_nm2 must be finite and > 0"));
+            }
+            if !(d.mass_amu.is_finite() && d.mass_amu > 0.0 && d.mass_amu < a.mass_amu) {
+                return Err(bad("mass_amu must be > 0 and below the atom's mass"));
+            }
+            if !(d.thole_a.is_finite() && d.thole_a > 0.0) {
+                return Err(bad("thole_a must be finite and > 0"));
+            }
+            if !has_charges {
+                return Err(bad("a polarizable atom needs a charge"));
+            }
+        }
+    }
+    let settings = forcefield.and_then(|ff| ff.drude.as_ref());
+    let Some(settings) = settings else {
+        return if any {
+            Err(SystemError::BadDrudeSettings(
+                "atoms have Drude particles, but the force field has no drude settings".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    if !any {
+        return Err(SystemError::BadDrudeSettings(
+            "drude settings are given, but no atom has a Drude particle".into(),
+        ));
+    }
+    if !(settings.thole_cutoff_nm.is_finite() && settings.thole_cutoff_nm > 0.0) {
+        return Err(SystemError::BadDrudeSettings(
+            "thole_cutoff_nm must be finite and > 0".into(),
+        ));
+    }
+    let n_types = forcefield.map_or(0, |ff| ff.atom_types.len());
+    for (k, tt) in settings.damping.iter().enumerate() {
+        let bad = |what: String| SystemError::BadDrudeSettings(format!("damping {k}: {what}"));
+        if tt.core_types.is_empty() {
+            return Err(bad("core_types is empty".into()));
+        }
+        if let Some(t) = tt.core_types.iter().find(|&&t| t >= n_types) {
+            return Err(bad(format!("atom type {t}, but there are {n_types}")));
+        }
+        let earlier = settings.damping[..k].iter().flat_map(|e| &e.core_types);
+        for (i, t) in tt.core_types.iter().enumerate() {
+            if tt.core_types[..i].contains(t) || earlier.clone().any(|e| e == t) {
+                return Err(bad(format!("atom type {t} is listed twice")));
+            }
+        }
+        if !(tt.b_per_nm.is_finite() && tt.b_per_nm > 0.0 && tt.c.is_finite() && tt.c > 0.0) {
+            return Err(bad("b_per_nm and c must be finite and > 0".into()));
+        }
+        if tt.order > 16 {
+            return Err(bad(format!("order {} is above 16", tt.order)));
+        }
+        // SI Eq. 20 and 24 damp the q′–dipole terms between two Drude oscillators; an atom of a
+        // damped type without a Drude particle would make the entry a silent no-op.
+        for mtype in molecule_types {
+            for (atom, a) in mtype.atoms.iter().enumerate() {
+                if a.atom_type.is_some_and(|t| tt.core_types.contains(&t)) && a.drude.is_none() {
+                    return Err(bad(format!(
+                        "atom {atom} of {:?} has a damped type but no Drude particle",
+                        mtype.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The immutable system of a run.
@@ -306,6 +545,7 @@ pub struct System {
     elements: Vec<u8>,
     atom_types: Option<Vec<usize>>,
     molecule_index: Vec<u32>,
+    drude_sites: Vec<DrudeSite>,
 }
 
 impl System {
@@ -341,10 +581,15 @@ impl System {
             return Err(SystemError::PartialCharges);
         }
         let with_type = all_atoms.filter(|a| a.atom_type.is_some()).count();
+        if let Some(ff) = &forcefield {
+            check_species_scale(ff, molecule_types.len())?;
+        }
+        check_drude(&molecule_types, forcefield.as_ref(), with_charge > 0)?;
 
         let mut instances = Vec::new();
         let (mut masses, mut charges, mut elements, mut types, mut molecule_index) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut drude_sites = Vec::new();
         for (component, &(type_index, count)) in components.iter().enumerate() {
             let mtype = molecule_types
                 .get(type_index)
@@ -360,6 +605,12 @@ impl System {
                     first_atom: masses.len(),
                 });
                 for atom in &mtype.atoms {
+                    if let Some(params) = atom.drude {
+                        drude_sites.push(DrudeSite {
+                            atom: masses.len(),
+                            params,
+                        });
+                    }
                     masses.push(atom.mass_amu);
                     charges.push(atom.charge_e.unwrap_or(0.0));
                     elements.push(atom.element);
@@ -383,7 +634,25 @@ impl System {
             elements,
             atom_types: (with_type == total_templates && total_templates > 0).then_some(types),
             molecule_index,
+            drude_sites,
         })
+    }
+
+    /// Drude particles in the order of their core atoms (canonical order). Drude particle k is
+    /// particle `n_atoms() + k` of the extended particle arrays.
+    pub fn drude_sites(&self) -> &[DrudeSite] {
+        &self.drude_sites
+    }
+
+    /// Number of Drude particles.
+    pub fn n_drude(&self) -> usize {
+        self.drude_sites.len()
+    }
+
+    /// Number of particles: the atoms followed by the Drude particles. Equals [`Self::n_atoms`]
+    /// for packages without Drude particles.
+    pub fn n_particles(&self) -> usize {
+        self.masses_amu.len() + self.drude_sites.len()
     }
 
     /// Number of atoms.
@@ -487,6 +756,7 @@ mod tests {
             mass_amu: mass,
             charge_e: None,
             atom_type: None,
+            drude: None,
         }
     }
 
@@ -588,6 +858,8 @@ mod tests {
             scale_14_coulomb: 0.5,
             atom_types: vec![t("a", 0.3, 0.5), t("b", 0.4, 2.0), t("c", 0.2, 1.0)],
             pair_overrides: vec![],
+            drude: None,
+            lj_species_scale: vec![],
         };
         let rule = ff.pair(0, 1);
         assert_eq!(rule, (0.35, 1.0));

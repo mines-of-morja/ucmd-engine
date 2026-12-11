@@ -5,6 +5,12 @@
 //!
 //! Known divergence: integer fields written with a fraction (`3.0`) are a schema error here but
 //! valid for JSON Schema; producers write JSON integers.
+//!
+//! **Spec 0.2.0 proposal (provisional, POL-D3e):** packages with `spec_version` 0.2.x may carry
+//! a `drude` block per atom, `forcefield.drude` and `forcefield.lj_species_scale`. These keys
+//! are schema errors in 0.1.x packages. Range errors are `E_SCHEMA`, names of unknown atom or
+//! molecule types `E_REFERENCE`, a Drude block without `forcefield.drude` (or the reverse)
+//! `E_PARAMETERS`. The codes follow the existing ones until the spec fixes them.
 
 use crate::elements::atomic_number;
 use crate::error::{ErrorCode, SpecError, positive};
@@ -17,7 +23,8 @@ use std::path::Path;
 use ucmd_core::units::RAD_PER_DEG;
 use ucmd_core::{
     Angle, AngleForm, AtomTemplate, AtomType, Bond, BondForm, Cell, CellError, CombinationRule,
-    Constraint, ForceField, MoleculeType, PairOverride, State, System, Torsion, TorsionForm, Vec3,
+    Constraint, DrudeParams, DrudeSettings, ForceField, MoleculeType, PairOverride,
+    SpeciesEpsilonScale, State, System, TangToennies, TholeScreening, Torsion, TorsionForm, Vec3,
 };
 
 /// |Σ q| allowed for periodic systems, in e (spec §7, E_NET_CHARGE).
@@ -102,6 +109,49 @@ struct AtomDoc {
     charge_e: Option<f64>,
     #[serde(default, rename = "type")]
     atom_type: Option<String>,
+    #[serde(default)]
+    drude: Option<DrudeDoc>,
+}
+
+/// Per-atom Drude block (spec 0.2.0 proposal).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrudeDoc {
+    charge_e: f64,
+    k_kjmol_nm2: f64,
+    mass_amu: f64,
+    thole_a: f64,
+}
+
+/// `forcefield.drude` (spec 0.2.0 proposal).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrudeSettingsDoc {
+    thole_screening: String,
+    thole_cutoff_nm: f64,
+    #[serde(default)]
+    damping: Vec<DampingDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DampingDoc {
+    form: String,
+    core_types: Vec<String>,
+    b_per_nm: f64,
+    c: f64,
+    order: u32,
+}
+
+/// One entry of `forcefield.lj_species_scale` (spec 0.2.0 proposal).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpeciesScaleDoc {
+    molecule_types: [String; 2],
+    epsilon_scale: f64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +194,10 @@ struct ForceFieldDoc {
     atom_types: BTreeMap<String, AtomTypeDoc>,
     #[serde(default)]
     pair_overrides: Vec<PairOverrideDoc>,
+    #[serde(default)]
+    drude: Option<DrudeSettingsDoc>,
+    #[serde(default)]
+    lj_species_scale: Vec<SpeciesScaleDoc>,
 }
 
 #[derive(Deserialize)]
@@ -233,6 +287,19 @@ fn type_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
 }
 
+/// Check a package's `spec_version`: 0.1.x, or 0.2.x (the provisional Drude proposal). Returns
+/// the minor version.
+fn check_package_spec_version(value: Option<&Value>) -> Result<u32, SpecError> {
+    let text = value.and_then(Value::as_str).unwrap_or("");
+    if text.starts_with("0.2.") {
+        let patch = &text[4..];
+        if !patch.is_empty() && patch.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(2);
+        }
+    }
+    check_spec_version(value).map(|()| 1)
+}
+
 /// Check `spec_version`: semver with major.minor == 0.1 (spec §9).
 pub(crate) fn check_spec_version(value: Option<&Value>) -> Result<(), SpecError> {
     let text = value.and_then(Value::as_str).unwrap_or("");
@@ -281,7 +348,7 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
             "/format",
         ));
     }
-    check_spec_version(raw.get("spec_version"))?;
+    let minor = check_package_spec_version(raw.get("spec_version"))?;
     let units_ok = raw
         .get("units")
         .and_then(Value::as_object)
@@ -301,6 +368,7 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
     let doc: SystemDoc =
         serde_json::from_value(raw).map_err(|e| schema(e.to_string(), "system.json"))?;
     check_schema_ranges(&doc)?;
+    check_drude_schema(&doc, minor)?;
 
     // E_REFERENCE
     for (k, c) in doc.components.iter().enumerate() {
@@ -335,6 +403,34 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
                     ErrorCode::Reference,
                     format!("pair override {k} names unknown atom type {t:?}"),
                     format!("/forcefield/pair_overrides/{k}"),
+                ));
+            }
+        }
+        if let Some(d) = &ff.drude {
+            for (k, damping) in d.damping.iter().enumerate() {
+                if let Some(t) = damping
+                    .core_types
+                    .iter()
+                    .find(|t| !ff.atom_types.contains_key(*t))
+                {
+                    return Err(SpecError::new(
+                        ErrorCode::Reference,
+                        format!("damping {k} names unknown atom type {t:?}"),
+                        format!("/forcefield/drude/damping/{k}"),
+                    ));
+                }
+            }
+        }
+        for (k, scale) in ff.lj_species_scale.iter().enumerate() {
+            if let Some(m) = scale
+                .molecule_types
+                .iter()
+                .find(|m| !doc.molecule_types.contains_key(*m))
+            {
+                return Err(SpecError::new(
+                    ErrorCode::Reference,
+                    format!("lj_species_scale {k} names unknown molecule type {m:?}"),
+                    format!("/forcefield/lj_species_scale/{k}"),
                 ));
             }
         }
@@ -606,6 +702,76 @@ fn check_schema_ranges(doc: &SystemDoc) -> Result<(), SpecError> {
     Ok(())
 }
 
+/// Schema of the spec 0.2.0 proposal's keys: only in 0.2.x packages, and in range.
+fn check_drude_schema(doc: &SystemDoc, minor: u32) -> Result<(), SpecError> {
+    let ff = doc.forcefield.as_ref();
+    let uses = doc
+        .molecule_types
+        .values()
+        .any(|m| m.atoms.iter().any(|a| a.drude.is_some()))
+        || ff.is_some_and(|f| f.drude.is_some() || !f.lj_species_scale.is_empty());
+    if uses && minor < 2 {
+        return Err(schema(
+            "drude blocks, forcefield.drude and forcefield.lj_species_scale need spec_version 0.2",
+            "/spec_version",
+        ));
+    }
+    for (name, mt) in &doc.molecule_types {
+        for (k, atom) in mt.atoms.iter().enumerate() {
+            let Some(d) = &atom.drude else { continue };
+            let ok = d.charge_e.is_finite()
+                && d.charge_e != 0.0
+                && positive(d.k_kjmol_nm2)
+                && positive(d.mass_amu)
+                && d.mass_amu < atom.mass_amu
+                && positive(d.thole_a);
+            if !ok {
+                return Err(schema(
+                    "drude: charge_e must be non-zero, k_kjmol_nm2 > 0, 0 < mass_amu < the atom's mass_amu, thole_a > 0",
+                    format!("/molecule_types/{name}/atoms/{k}/drude"),
+                ));
+            }
+        }
+    }
+    let Some(ff) = ff else { return Ok(()) };
+    if let Some(d) = &ff.drude {
+        if d.thole_screening != "all-drude-pairs" || !positive(d.thole_cutoff_nm) {
+            return Err(schema(
+                "drude: thole_screening must be \"all-drude-pairs\" and thole_cutoff_nm > 0",
+                "/forcefield/drude",
+            ));
+        }
+        for (k, damping) in d.damping.iter().enumerate() {
+            let ok = damping.form == "tang-toennies"
+                && !damping.core_types.is_empty()
+                && damping.core_types.iter().all(|t| type_name_ok(t))
+                && positive(damping.b_per_nm)
+                && positive(damping.c)
+                && damping.order <= 16;
+            if !ok {
+                return Err(schema(
+                    "damping: form \"tang-toennies\", core_types not empty, b_per_nm > 0, c > 0, order <= 16",
+                    format!("/forcefield/drude/damping/{k}"),
+                ));
+            }
+        }
+    }
+    for (k, scale) in ff.lj_species_scale.iter().enumerate() {
+        let [a, b] = &scale.molecule_types;
+        let repeated = ff.lj_species_scale[..k].iter().any(|p| {
+            let [c, d] = &p.molecule_types;
+            (c == a && d == b) || (c == b && d == a)
+        });
+        if !(scale.epsilon_scale.is_finite() && scale.epsilon_scale >= 0.0) || repeated {
+            return Err(schema(
+                "lj_species_scale: epsilon_scale must be >= 0, each pair of molecule types once",
+                format!("/forcefield/lj_species_scale/{k}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_forms<const N: usize>(
     list: &[InteractionDoc<N>],
     allowed: &[&str],
@@ -708,6 +874,22 @@ fn check_parameters(doc: &SystemDoc) -> Result<bool, SpecError> {
         ));
     }
     let parameterized = doc.forcefield.is_some();
+    let polarizable = doc
+        .molecule_types
+        .values()
+        .any(|m| m.atoms.iter().any(|a| a.drude.is_some()));
+    let drude_settings = doc.forcefield.as_ref().is_some_and(|f| f.drude.is_some());
+    if polarizable != drude_settings {
+        return Err(SpecError::new(
+            ErrorCode::Parameters,
+            if polarizable {
+                "atoms have drude blocks, but forcefield.drude is missing"
+            } else {
+                "forcefield.drude is given, but no atom has a drude block"
+            },
+            "/forcefield/drude",
+        ));
+    }
     for (name, mt) in &doc.molecule_types {
         if parameterized {
             if let Some(k) = mt
@@ -831,6 +1013,9 @@ fn build_system(doc: &SystemDoc) -> Result<System, SpecError> {
             })
         })
         .collect::<Result<Vec<_>, SpecError>>()?;
+    let names: Vec<&String> = doc.molecule_types.keys().collect();
+    let molecule_index = |m: &String| names.iter().position(|n| *n == m).unwrap_or(usize::MAX);
+    let type_of = |t: &String| type_index.get(t.as_str()).copied().unwrap_or(usize::MAX);
     let forcefield = doc.forcefield.as_ref().map(|ff| ForceField {
         name: ff.name.clone(),
         combination_rule: if ff.combination_rule == "geometric" {
@@ -850,8 +1035,29 @@ fn build_system(doc: &SystemDoc) -> Result<System, SpecError> {
             })
             .collect(),
         pair_overrides: pair_overrides.clone(),
+        drude: ff.drude.as_ref().map(|d| DrudeSettings {
+            thole_screening: TholeScreening::AllDrudePairs,
+            thole_cutoff_nm: d.thole_cutoff_nm,
+            damping: d
+                .damping
+                .iter()
+                .map(|t| TangToennies {
+                    core_types: t.core_types.iter().map(type_of).collect(),
+                    b_per_nm: t.b_per_nm,
+                    c: t.c,
+                    order: t.order,
+                })
+                .collect(),
+        }),
+        lj_species_scale: ff
+            .lj_species_scale
+            .iter()
+            .map(|s| SpeciesEpsilonScale {
+                molecule_types: s.molecule_types.each_ref().map(molecule_index),
+                epsilon_scale: s.epsilon_scale,
+            })
+            .collect(),
     });
-    let names: Vec<&String> = doc.molecule_types.keys().collect();
     let mut molecule_types = Vec::with_capacity(names.len());
     for (name, mt) in &doc.molecule_types {
         let form = |kind: &str,
@@ -917,6 +1123,12 @@ fn build_system(doc: &SystemDoc) -> Result<System, SpecError> {
                         .atom_type
                         .as_deref()
                         .and_then(|t| type_index.get(t).copied()),
+                    drude: a.drude.as_ref().map(|d| DrudeParams {
+                        charge_e: d.charge_e,
+                        k_kjmol_nm2: d.k_kjmol_nm2,
+                        mass_amu: d.mass_amu,
+                        thole_a: d.thole_a,
+                    }),
                 })
                 .collect(),
             bonds,

@@ -1122,6 +1122,7 @@ mod tests {
                 mass_amu: m,
                 charge_e: None,
                 atom_type: None,
+                drude: None,
             })
             .collect();
         let mtype = MoleculeType {
@@ -1698,6 +1699,7 @@ mod tests {
                 mass_amu: m,
                 charge_e: None,
                 atom_type: None,
+                drude: None,
             })
             .collect();
         let mtype = MoleculeType {

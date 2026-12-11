@@ -725,6 +725,7 @@ mod tests {
             mass_amu: 12.011,
             charge_e: Some(q),
             atom_type: Some(0),
+            drude: None,
         };
         let pair = MoleculeType {
             name: "ionpair".into(),
@@ -1189,10 +1190,12 @@ mod tests {
         for (_, e) in &out.energy_terms {
             eat(*e);
         }
-        for f in &out.forces {
-            f.to_array().map(&mut eat);
+        for x in out.forces.iter().flat_map(|f| f.to_array()) {
+            eat(x);
         }
-        out.virial.unwrap().to_cols_array().map(&mut eat);
+        for x in out.virial.unwrap().to_cols_array() {
+            eat(x);
+        }
         h
     }
 
