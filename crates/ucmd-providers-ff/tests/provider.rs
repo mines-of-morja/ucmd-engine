@@ -26,6 +26,7 @@ fn atom(name: &str, element: u8, mass_amu: f64, charge: f64, atom_type: usize) -
         mass_amu,
         charge_e: Some(charge),
         atom_type: Some(atom_type),
+        drude: None,
     }
 }
 
@@ -83,6 +84,8 @@ fn water2(periodicity: [bool; 3]) -> System {
             },
         ],
         pair_overrides: vec![],
+        drude: None,
+        lj_species_scale: vec![],
     };
     System::new("water-2", vec![water], &[(0, 2)], Some(ff), periodicity).unwrap()
 }
@@ -219,6 +222,8 @@ fn all_forms(periodicity: [bool; 3]) -> System {
             },
         ],
         pair_overrides: vec![],
+        drude: None,
+        lj_species_scale: vec![],
     };
     System::new("allforms", vec![molecule], &[(0, 2)], Some(ff), periodicity).unwrap()
 }

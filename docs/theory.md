@@ -993,7 +993,8 @@ version)
 
 **Not implemented**
 
-Anisotropic pressure coupling, multiple time stepping, QM/MM, polarizable models.
+Anisotropic pressure coupling, multiple time stepping, QM/MM, dynamics of polarizable models
+(their energies and forces are: [drude.md](drude.md)).
 
 ### 15.3 Verification evidence
 

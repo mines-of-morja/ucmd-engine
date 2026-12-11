@@ -2,6 +2,7 @@
 //!
 //! - [`harmonic`]: analytic tether and pair-spring providers (E1.3).
 //! - [`lj`]: Lennard-Jones with truncation or potential shift and tail corrections (E1.7).
+//! - [`drude`]: Drude springs, Thole screening, Tang–Toennies damping (POL-D3e).
 //! - [`neighbor`]: cell list + half Verlet list with skin (E1.8).
 //! - [`topology`]: exclusions and 1-4 pairs from the bond graph (E2.2).
 //! - [`bonded`]: bonds, angles, dihedrals and impropers (E2.1).
@@ -13,6 +14,7 @@
 //! test kit.
 
 pub mod bonded;
+pub mod drude;
 pub mod forcefield;
 pub mod harmonic;
 pub mod lj;

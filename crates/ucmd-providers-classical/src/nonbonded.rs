@@ -16,6 +16,12 @@
 //! - **Energy terms:** `lj` (normal pairs and tail), `lj14`, `coulomb` (everything electrostatic,
 //!   including the scaled 1-4 part). This is the split of the OpenMM oracle v1.
 //!
+//! **Drude particles and the species ε scale** (spec 0.2.0 proposal, POL-D3e): with Drude
+//! particles, positions and forces cover the atoms followed by the Drude particles, the Coulomb
+//! sum runs over all of them, and [`crate::drude`] adds the terms `drude_spring`, `thole` and
+//! `tang_toennies`. `lj_species_scale` scales ε per pair of molecule types, in normal and 1-4
+//! pairs and in the tail. Packages without either take the same floating-point path as before.
+//!
 //! All transcendental functions come from `libm` (ADR 0010).
 //!
 //! **Threads:** the rows of the pair list are cut into chunks whose boundaries depend only on the
@@ -24,16 +30,18 @@
 //! Results are therefore bitwise identical on any number of threads and across restarts
 //! (ADR 0010, E2 design §9).
 
+use crate::drude::{self, DrudeTerms, Particles};
 use crate::lj::CutoffMode;
 use crate::neighbor::NeighborList;
 use crate::pme::{Pme, grid_for};
 use crate::topology::PairTopology;
 use rayon::prelude::*;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::ops::Range;
 use ucmd_core::units::COULOMB_KJMOL_NM_E2;
-use ucmd_core::{Cell, Mat3, System, Vec3};
+use ucmd_core::{Cell, ForceField, Mat3, System, Vec3};
 use ucmd_force::{Capabilities, EvalRequest, ForceError, ForceProvider, ForceResult, outer};
 
 /// Energy terms reported by [`Nonbonded`], in this order.
@@ -136,11 +144,13 @@ pub struct Nonbonded {
     name: String,
     method: CoulombMethod,
     n_types: usize,
+    /// LJ class per particle (atom type, or atom type × molecule type with a species ε scale).
     type_of: Vec<usize>,
-    /// (σ, ε, energy shift) per ordered type pair, index a·n_types + b.
+    /// (σ, ε, energy shift) per ordered pair of LJ classes, index a·n_types + b.
     pairs: Vec<(f64, f64, f64)>,
     charges: Vec<f64>,
     topology: PairTopology,
+    drude: Option<DrudeTerms>,
     p14: Vec<Pair14>,
     alpha: f64,
     self_energy: f64,
@@ -274,6 +284,7 @@ impl Nonbonded {
             pairs: Vec::new(),
             charges: Vec::new(),
             topology: PairTopology::default(),
+            drude: None,
             p14: Vec::new(),
             alpha: 0.0,
             self_energy: 0.0,
@@ -328,11 +339,75 @@ fn erfc(x: f64) -> f64 {
     libm::erfc(x)
 }
 
+/// The LJ class of each particle, and what the classes are.
+///
+/// Without a species ε scale a class is an atom type. With one, it is an atom type in a molecule
+/// type. The Drude particles, if any, share one last class without LJ.
+fn lj_classes(system: &System, ff: &ForceField, types: &[usize]) -> (Vec<usize>, Vec<LjClass>) {
+    let (mut class_of, mut classes);
+    if ff.lj_species_scale.is_empty() {
+        class_of = types.to_vec();
+        classes = (0..ff.atom_types.len())
+            .map(|t| LjClass::Type(t, None))
+            .collect::<Vec<_>>();
+    } else {
+        class_of = Vec::with_capacity(types.len());
+        classes = Vec::new();
+        let mut index = BTreeMap::new();
+        for (&t, &m) in types.iter().zip(system.molecule_index()) {
+            let mtype = system.instances[m as usize].molecule_type;
+            class_of.push(*index.entry((t, mtype)).or_insert_with(|| {
+                classes.push(LjClass::Type(t, Some(mtype)));
+                classes.len() - 1
+            }));
+        }
+    }
+    if system.n_drude() > 0 {
+        class_of.resize(system.n_particles(), classes.len());
+        classes.push(LjClass::Drude);
+    }
+    (class_of, classes)
+}
+
+/// A class of particles with equal LJ parameters.
+#[derive(Debug, Clone, Copy)]
+enum LjClass {
+    /// An atom type, with the molecule type if a species ε scale depends on it.
+    Type(usize, Option<usize>),
+    /// A Drude particle: no LJ.
+    Drude,
+}
+
+/// σ in nm and ε in kJ/mol of two LJ classes.
+fn class_pair(ff: &ForceField, a: LjClass, b: LjClass) -> (f64, f64) {
+    match (a, b) {
+        (LjClass::Type(a, None), LjClass::Type(b, _))
+        | (LjClass::Type(a, _), LjClass::Type(b, None)) => ff.pair(a, b),
+        (LjClass::Type(a, Some(ma)), LjClass::Type(b, Some(mb))) => {
+            let (sigma, epsilon) = ff.pair(a, b);
+            (sigma, epsilon * ff.species_epsilon_scale(ma, mb))
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Below this αr, [`erf_correction`] uses a series, which holds down to r = 0.
+const ERF_SERIES_BELOW: f64 = 1e-2;
+
 /// −k_e·qq·erf(αr)/r and its force on i (d = r_i − r_j): the reciprocal part of an excluded pair.
 fn erf_correction(qq: f64, alpha: f64, d: Vec3) -> (f64, Vec3) {
     let r2 = d.length_squared();
     let r = r2.sqrt();
     let ar = alpha * r;
+    if ar < ERF_SERIES_BELOW {
+        // A core and its own Drude particle may (nearly) coincide. With x = αr:
+        // erf(x)/x = 2/√π (1 − x²/3 + x⁴/10 − x⁶/42 + …); the next terms are < 1e-13 here.
+        let (x2, scale) = (ar * ar, -COULOMB_KJMOL_NM_E2 * qq * alpha * 2.0 / PI.sqrt());
+        let energy = scale * (1.0 - x2 / 3.0 + x2 * x2 / 10.0 - x2 * x2 * x2 / 42.0);
+        // (dE/dr)/r
+        let slope = scale * alpha * alpha * (-2.0 / 3.0 + 4.0 * x2 / 10.0 - 6.0 * x2 * x2 / 42.0);
+        return (energy, d * -slope);
+    }
     let erf = 1.0 - erfc(ar);
     let energy = -COULOMB_KJMOL_NM_E2 * qq * erf / r;
     // d/dr[erf(αr)/r] = (2α/√π e^{−α²r²} r − erf(αr)) / r²; F_i = −dE/dr · d/r
@@ -393,14 +468,18 @@ impl ForceProvider for Nonbonded {
         let charges = system
             .charges()
             .ok_or_else(|| ForceError::InvalidInput("every atom needs a charge".into()))?;
-        self.n_types = ff.atom_types.len();
-        self.type_of = types.to_vec();
-        self.charges = charges.to_vec();
+        let (class_of, classes) = lj_classes(system, ff, types);
+        self.n_types = classes.len();
+        self.type_of = class_of;
+        let particles = Particles::new(system, charges);
+        self.charges = particles.charges;
+        self.topology = particles.topology;
+        self.drude = DrudeTerms::new(system, &self.topology, c.neighbor_skin_nm)?;
         let rc = c.cutoff_nm.unwrap_or(f64::INFINITY);
         self.pairs.clear();
-        for a in 0..self.n_types {
-            for b in 0..self.n_types {
-                let (sigma, epsilon) = ff.pair(a, b);
+        for &a in &classes {
+            for &b in &classes {
+                let (sigma, epsilon) = class_pair(ff, a, b);
                 let shift = match (c.lj_cutoff_mode, c.cutoff_nm) {
                     (CutoffMode::PotentialShift, Some(rc)) => {
                         let s2 = sigma * sigma / (rc * rc);
@@ -412,7 +491,6 @@ impl ForceProvider for Nonbonded {
                 self.pairs.push((sigma, epsilon, shift));
             }
         }
-        self.topology = PairTopology::new(system);
         self.p14 = self
             .topology
             .pairs14
@@ -489,6 +567,13 @@ impl ForceProvider for Nonbonded {
         out: &mut ForceResult,
     ) -> Result<(), ForceError> {
         self.check_cell(cell)?;
+        if positions.len() != self.charges.len() {
+            return Err(ForceError::InvalidInput(format!(
+                "{} positions for {} particles (atoms, then Drude particles)",
+                positions.len(),
+                self.charges.len()
+            )));
+        }
         out.reset(positions.len());
         let n = positions.len();
         let cutoff = self.config.cutoff_nm;
@@ -623,10 +708,25 @@ impl ForceProvider for Nonbonded {
             e_lj += self.tail_energy_v / volume;
             virial += Mat3::IDENTITY * (self.tail_virial_v / volume);
         }
+        let drude = match &mut self.drude {
+            Some(d) => Some(d.evaluate(
+                positions,
+                cell,
+                &self.topology,
+                &mut out.forces,
+                &mut virial,
+            )?),
+            None => None,
+        };
         if request.need_energy {
-            let energy = [e_lj, e_lj14, e_coul];
+            let mut energy = vec![e_lj, e_lj14, e_coul];
+            let mut names = TERMS.to_vec();
+            if let Some(d) = drude {
+                energy.extend(d.terms());
+                names.extend(drude::TERMS);
+            }
             out.energy = Some(energy.iter().sum());
-            out.energy_terms = TERMS
+            out.energy_terms = names
                 .iter()
                 .zip(energy)
                 .map(|(name, e)| ((*name).to_string(), e))
@@ -725,6 +825,7 @@ mod tests {
             mass_amu: 12.011,
             charge_e: Some(q),
             atom_type: Some(0),
+            drude: None,
         };
         let pair = MoleculeType {
             name: "ionpair".into(),
@@ -1174,5 +1275,111 @@ mod tests {
                 .initialize(&periodic)
                 .is_err()
         );
+    }
+
+    /// FNV-1a over the bits of energy, terms, forces and virial: a fingerprint of a result.
+    fn fingerprint(out: &ForceResult) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |x: f64| {
+            for b in x.to_bits().to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        eat(out.energy.unwrap());
+        for (_, e) in &out.energy_terms {
+            eat(*e);
+        }
+        for x in out.forces.iter().flat_map(|f| f.to_array()) {
+            eat(x);
+        }
+        for x in out.virial.unwrap().to_cols_array() {
+            eat(x);
+        }
+        h
+    }
+
+    /// POL-D3e: packages without Drude particles and without a species ε scale give bitwise the
+    /// results of the engine before Drude support (commit a91ed6b). The fingerprints were
+    /// recorded with that commit; any change to the order of the floating-point operations of
+    /// the Drude-free path shows up here. (x86-64; libm is pure Rust, the sums are ordered.)
+    #[test]
+    fn drude_free_results_are_bitwise_those_before_drude_support() {
+        use crate::forcefield::ForceField as FfProvider;
+        use crate::test_util::{chain_molecule, test_forcefield};
+        use ucmd_core::{AtomType, PairOverride};
+        let triclinic = Cell::new(
+            [[2.4, 0.0, 0.0], [0.5, 2.3, 0.0], [-0.3, 0.4, 2.2]],
+            [true; 3],
+        )
+        .unwrap();
+        let mut got = Vec::new();
+        let mut eval = |p: &mut dyn ForceProvider, x: &[Vec3], cell: Option<&Cell>| {
+            let mut out = ForceResult::default();
+            p.evaluate(x, cell, &EvalRequest::everything(), &mut out)
+                .unwrap();
+            got.push(fingerprint(&out));
+        };
+        // 1. direct Coulomb, non-periodic
+        let system = system_of(vec![all_forms_molecule()], &[(0, 3)], [false; 3]);
+        let x = positions_for(&system, 5);
+        eval(&mut provider(&system, NonbondedConfig::default()), &x, None);
+        // 2. Ewald, triclinic, potential shift and tail correction
+        let system = system_of(vec![all_forms_molecule()], &[(0, 2)], [true; 3]);
+        let x = positions_for(&system, 9);
+        let ewald = NonbondedConfig {
+            cutoff_nm: Some(0.8),
+            coulomb: Some(CoulombMethod::Ewald),
+            ewald_tolerance: 1e-6,
+            ewald_kmax: Some([14, 14, 14]),
+            lj_cutoff_mode: CutoffMode::PotentialShift,
+            dispersion_correction: true,
+            ..NonbondedConfig::default()
+        };
+        eval(&mut provider(&system, ewald), &x, Some(&triclinic));
+        // 3. PME, triclinic; bonded and nonbonded together
+        let pme = NonbondedConfig {
+            cutoff_nm: Some(0.8),
+            coulomb: Some(CoulombMethod::Pme),
+            pme_grid: Some([24, 24, 24]),
+            dispersion_correction: true,
+            ..NonbondedConfig::default()
+        };
+        let mut ff = FfProvider::new("force-field", pme);
+        ff.initialize(&system).unwrap();
+        eval(&mut ff, &x, Some(&triclinic));
+        // 4. 512 ions with PME and the default grid rule (several pair chunks)
+        let (system, x, cell) = ion_pairs(true);
+        let config = NonbondedConfig {
+            cutoff_nm: Some(0.9),
+            dispersion_correction: true,
+            ..NonbondedConfig::default()
+        };
+        eval(&mut provider(&system, config), &x, Some(&cell));
+        // 5. a pair override (spec 0.1.2)
+        let mut chain = chain_molecule(4);
+        chain.atoms[3].atom_type = Some(1);
+        let mut ff = test_forcefield();
+        ff.atom_types.push(AtomType {
+            name: "D".into(),
+            sigma_nm: 0.3,
+            epsilon_kjmol: 0.4,
+        });
+        ff.pair_overrides.push(PairOverride {
+            types: [0, 1],
+            sigma_nm: 0.3,
+            epsilon_kjmol: 0.5,
+        });
+        let system = System::new("chain", vec![chain], &[(0, 5)], Some(ff), [false; 3]).unwrap();
+        let x = positions_for(&system, 3);
+        eval(&mut provider(&system, NonbondedConfig::default()), &x, None);
+        let expected: [u64; 5] = [
+            0x8512_16d4_955a_0358,
+            0xe0b1_489f_cb28_2e7f,
+            0xd14b_6a94_c9e6_5f05,
+            0x002f_91eb_9e6e_a472,
+            0x30d9_1faf_c418_b842,
+        ];
+        assert_eq!(got, expected, "fingerprints {got:#x?}");
     }
 }

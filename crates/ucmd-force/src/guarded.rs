@@ -10,13 +10,17 @@ pub const ENERGY_TERMS_TOLERANCE: f64 = 1e-10;
 /// Wraps a provider and turns every contract violation into [`ForceError::Contract`].
 pub struct Guarded<P> {
     inner: P,
-    n_atoms: usize,
+    n_particles: usize,
 }
 
 impl<P: ForceProvider> Guarded<P> {
-    /// Wrap `inner`; the number of atoms is taken from the system at initialization.
+    /// Wrap `inner`; the number of particles (atoms, then Drude particles) is
+    /// taken from the system at initialization.
     pub fn new(inner: P) -> Self {
-        Self { inner, n_atoms: 0 }
+        Self {
+            inner,
+            n_particles: 0,
+        }
     }
 
     /// The wrapped provider.
@@ -43,7 +47,7 @@ impl<P: ForceProvider> ForceProvider for Guarded<P> {
     }
 
     fn initialize(&mut self, system: &System) -> Result<(), ForceError> {
-        self.n_atoms = system.n_atoms();
+        self.n_particles = system.n_particles();
         self.inner.initialize(system)?;
         if system.is_periodic() && !self.inner.capabilities().periodic {
             return Err(ForceError::Unsupported(format!(
@@ -61,31 +65,31 @@ impl<P: ForceProvider> ForceProvider for Guarded<P> {
         request: &EvalRequest,
         out: &mut ForceResult,
     ) -> Result<(), ForceError> {
-        if positions.len() != self.n_atoms {
+        if positions.len() != self.n_particles {
             return Err(ForceError::InvalidInput(format!(
-                "{} positions for {} atoms",
+                "{} positions for {} particles (atoms, then Drude particles)",
                 positions.len(),
-                self.n_atoms
+                self.n_particles
             )));
         }
         if let Some(bad) = positions.iter().position(|r| !finite3(r)) {
             return Err(ForceError::InvalidInput(format!(
-                "non-finite position of atom {bad}"
+                "non-finite position of particle {bad}"
             )));
         }
-        out.reset(self.n_atoms);
+        out.reset(self.n_particles);
         self.inner.evaluate(positions, cell, request, out)?;
         let name = self.inner.name();
         let violation = |what: String| Err(ForceError::Contract(format!("{name}: {what}")));
-        if out.forces.len() != self.n_atoms {
+        if out.forces.len() != self.n_particles {
             return violation(format!(
-                "returned {} forces for {} atoms",
+                "returned {} forces for {} particles",
                 out.forces.len(),
-                self.n_atoms
+                self.n_particles
             ));
         }
         if let Some(bad) = out.forces.iter().position(|f| !finite3(f)) {
-            return violation(format!("non-finite force on atom {bad}"));
+            return violation(format!("non-finite force on particle {bad}"));
         }
         match out.energy {
             Some(e) if !e.is_finite() => return violation("non-finite energy".into()),
@@ -301,6 +305,7 @@ mod tests {
             mass_amu: 1.0,
             charge_e: None,
             atom_type: None,
+            drude: None,
         };
         let mtype = MoleculeType {
             name: "X".into(),
@@ -371,6 +376,66 @@ mod tests {
         assert!(matches!(
             Guarded::new(Fake::good(1.0)).initialize(&periodic),
             Err(ForceError::Unsupported(_))
+        ));
+    }
+
+    /// Drude particles: the provider gets and returns the atoms, then the Drude particles.
+    #[test]
+    fn guarded_counts_drude_particles() {
+        use ucmd_core::{
+            AtomType, CombinationRule, DrudeParams, DrudeSettings, ForceField, TholeScreening,
+        };
+        let mut molecule_types = system(2).molecule_types;
+        let atom = &mut molecule_types[0].atoms[0];
+        (atom.charge_e, atom.atom_type) = (Some(0.0), Some(0));
+        atom.drude = Some(DrudeParams {
+            charge_e: -1.0,
+            k_kjmol_nm2: 1.0,
+            mass_amu: 0.1,
+            thole_a: 1.0,
+        });
+        let ff = ForceField {
+            name: "t".into(),
+            combination_rule: CombinationRule::Geometric,
+            scale_14_lj: 0.5,
+            scale_14_coulomb: 0.5,
+            atom_types: vec![AtomType {
+                name: "x".into(),
+                sigma_nm: 0.3,
+                epsilon_kjmol: 0.0,
+            }],
+            pair_overrides: vec![],
+            drude: Some(DrudeSettings {
+                thole_screening: TholeScreening::AllDrudePairs,
+                thole_cutoff_nm: 1.0,
+                damping: vec![],
+            }),
+            lj_species_scale: vec![],
+        };
+        let polarizable =
+            System::new("t", molecule_types, &[(0, 2)], Some(ff), [false; 3]).unwrap();
+        let evaluate = |fake: Fake, n: usize| {
+            let mut guarded = Guarded::new(fake);
+            guarded.initialize(&polarizable).unwrap();
+            let request = EvalRequest {
+                need_virial: false,
+                ..EvalRequest::everything()
+            };
+            let mut out = ForceResult::default();
+            guarded.evaluate(&vec![Vec3::ZERO; n], None, &request, &mut out)
+        };
+        assert!(evaluate(Fake::good(1.0), 4).is_ok());
+        assert!(matches!(
+            evaluate(Fake::good(1.0), 2),
+            Err(ForceError::InvalidInput(_))
+        ));
+        let atoms_only = Fake {
+            n_forces: Some(2),
+            ..Fake::good(1.0)
+        };
+        assert!(matches!(
+            evaluate(atoms_only, 4),
+            Err(ForceError::Contract(_))
         ));
     }
 

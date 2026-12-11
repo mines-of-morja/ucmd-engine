@@ -65,7 +65,8 @@ pub struct Observable {
 pub struct ForceResult {
     /// Potential energy in kJ/mol; `None` when it was not requested and not computed.
     pub energy: Option<f64>,
-    /// Forces in kJ mol⁻¹ nm⁻¹, canonical atom order, F = −∂E/∂r.
+    /// Forces in kJ mol⁻¹ nm⁻¹, F = −∂E/∂r: atoms in canonical order, then the Drude particles
+    /// if the system has any.
     pub forces: Vec<Vec3>,
     /// Virial W = −∂E/∂ε in kJ/mol (spec/units.md §4); element (a, b) is `w.col(b)[a]`.
     pub virial: Option<Mat3>,
@@ -139,7 +140,8 @@ pub trait ForceProvider: Send {
 
     /// Evaluate the configuration and overwrite `out`.
     ///
-    /// `positions` are unwrapped, in nm, canonical order; `cell` is `None` for non-periodic
+    /// `positions` are unwrapped, in nm: the atoms in canonical order, followed by the Drude
+    /// particles of a polarizable system (`System::drude_sites`; spec 0.2.0 proposal). `cell` is `None` for non-periodic
     /// systems. Fill `out.energy` when `request.need_energy`, `out.virial` when
     /// `request.need_virial` and the virial capability is set.
     fn evaluate(

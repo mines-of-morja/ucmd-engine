@@ -108,6 +108,12 @@ impl ForceProvider for LennardJones {
         let ff = system.forcefield.as_ref().ok_or_else(|| {
             ForceError::InvalidInput("Lennard-Jones needs a parameterized package".into())
         })?;
+        if system.n_drude() > 0 || !ff.lj_species_scale.is_empty() {
+            return Err(ForceError::Unsupported(
+                "Drude particles and lj_species_scale need the provider kind \"force-field\""
+                    .into(),
+            ));
+        }
         let types = system
             .atom_types()
             .ok_or_else(|| ForceError::InvalidInput("every atom needs an atom type".into()))?;
@@ -258,6 +264,7 @@ mod tests {
             mass_amu: 39.948,
             charge_e: Some(0.0),
             atom_type: Some(t),
+            drude: None,
         };
         let mtype = |name: &str, t: usize| MoleculeType {
             name: name.into(),
@@ -299,6 +306,8 @@ mod tests {
                 },
             ],
             pair_overrides: vec![],
+            drude: None,
+            lj_species_scale: vec![],
         };
         let n = n_per_edge.pow(3);
         let mut components = vec![(0, n / 2), (1, n - n / 2)];

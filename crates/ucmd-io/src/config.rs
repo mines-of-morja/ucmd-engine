@@ -97,6 +97,43 @@ pub enum ThermostatSection {
     },
 }
 
+/// `[drude]` (spec 0.2.0 proposal): the thermostat of the core–Drude motion and the hard wall.
+/// The engine reads and checks it, so that the OpenMM backend can be started from the same file;
+/// it has no Drude dynamics of its own yet (POL-D3e).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrudeSection {
+    /// Temperature of the core–Drude relative motion in K.
+    #[serde(default, rename = "temperature_K")]
+    pub temperature_k: Option<f64>,
+    /// Coupling time in ps (nose-hoover-chain).
+    #[serde(default)]
+    pub tau_ps: Option<f64>,
+    /// Friction in ps⁻¹ (langevin).
+    #[serde(default)]
+    pub friction_per_ps: Option<f64>,
+    /// Hard wall on the core–Drude distance in nm.
+    #[serde(default)]
+    pub max_distance_nm: Option<f64>,
+}
+
+impl DrudeSection {
+    /// The keys must fit the `[thermostat]` (spec 0.2.0 proposal, run-config.md).
+    fn fits(&self, thermostat: Option<&ThermostatSection>) -> bool {
+        let given = (
+            self.temperature_k.is_some(),
+            self.tau_ps.is_some(),
+            self.friction_per_ps.is_some(),
+        );
+        match thermostat {
+            None => given == (false, false, false),
+            Some(ThermostatSection::NoseHooverChain { .. }) => given == (true, true, false),
+            Some(ThermostatSection::Langevin { .. }) => given == (true, false, true),
+            Some(ThermostatSection::Csvr { .. }) => false,
+        }
+    }
+}
+
 /// `[barostat]` (E2.7).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +241,9 @@ pub struct RunConfig {
     /// `[thermostat]`.
     #[serde(default)]
     pub thermostat: Option<ThermostatSection>,
+    /// `[drude]` (spec 0.2.0 proposal).
+    #[serde(default)]
+    pub drude: Option<DrudeSection>,
     /// `[barostat]`.
     #[serde(default)]
     pub barostat: Option<BarostatSection>,
@@ -243,7 +283,7 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig, SpecError> {
         .get("spec_version")
         .and_then(toml::Value::as_str)
         .map(|s| serde_json::Value::String(s.into()));
-    crate::package::check_spec_version(version.as_ref())?;
+    let minor = crate::package::check_spec_version(version.as_ref())?;
     let output = table.get("output").and_then(toml::Value::as_table);
     let mut paths: Vec<(String, Option<&str>)> = vec![(
         "system".into(),
@@ -277,7 +317,19 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig, SpecError> {
     let mut config: RunConfig = toml::Value::Table(table)
         .try_into()
         .map_err(|e: toml::de::Error| schema(e.to_string(), &name))?;
+    if config.drude.is_some() && minor < 2 {
+        return Err(schema("[drude] needs spec_version 0.2", "/drude"));
+    }
     check_ranges(&config)?;
+    if let Some(d) = &config.drude
+        && !d.fits(config.thermostat.as_ref())
+    {
+        return Err(SpecError::new(
+            ErrorCode::Incompatible,
+            "[drude] needs temperature_K and tau_ps with nose-hoover-chain, temperature_K and friction_per_ps with langevin, none of them without a thermostat; csvr is not supported",
+            "/drude",
+        ));
+    }
     let langevin_thermostat = matches!(config.thermostat, Some(ThermostatSection::Langevin { .. }));
     if langevin_thermostat != (config.run.integrator == Integrator::LangevinBaoab) {
         return Err(SpecError::new(
@@ -326,6 +378,19 @@ fn check_ranges(c: &RunConfig) -> Result<(), SpecError> {
         if !ok {
             return Err(schema("thermostat parameters out of range", "/thermostat"));
         }
+    }
+    if let Some(d) = &c.drude
+        && ![
+            d.temperature_k,
+            d.tau_ps,
+            d.friction_per_ps,
+            d.max_distance_nm,
+        ]
+        .into_iter()
+        .flatten()
+        .all(positive)
+    {
+        return Err(schema("[drude] values must be > 0", "/drude"));
     }
     if let Some(b) = &c.barostat {
         let ok = b.kind == "c-rescale"
@@ -407,6 +472,13 @@ impl RunConfig {
 
     /// Cross-checks with the package (E_INCOMPATIBLE).
     pub fn check_against_system(&self, system: &System) -> Result<(), SpecError> {
+        if self.drude.is_some() != (system.n_drude() > 0) {
+            return Err(SpecError::new(
+                ErrorCode::Incompatible,
+                "a [drude] table is required if and only if the package has Drude particles",
+                "/drude",
+            ));
+        }
         if self.barostat.is_some() && !system.periodicity.iter().all(|&p| p) {
             return Err(SpecError::new(
                 ErrorCode::Incompatible,

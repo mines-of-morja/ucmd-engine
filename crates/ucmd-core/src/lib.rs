@@ -18,7 +18,8 @@ pub use cell::{Cell, CellError};
 pub use state::State;
 pub use system::{
     Angle, AngleForm, AtomTemplate, AtomType, Bond, BondForm, CombinationRule, Constraint,
-    ForceField, Instance, MoleculeType, PairOverride, System, SystemError, Torsion, TorsionForm,
+    DrudeParams, DrudeSettings, DrudeSite, ForceField, Instance, MoleculeType, PairOverride,
+    SpeciesEpsilonScale, System, SystemError, TangToennies, TholeScreening, Torsion, TorsionForm,
 };
 
 /// Three-vector of f64 (positions in nm, velocities in nm/ps, forces in kJ mol⁻¹ nm⁻¹, …).

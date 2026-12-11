@@ -79,7 +79,13 @@ fn every_invalid_package_reports_the_validators_code() {
 fn run_configs_match_the_validator() {
     let Some(spec) = spec_dir() else { return };
     let runs = spec.join("fixtures/runs");
-    for name in ["argon-nvt.toml", "harmonic-nve.toml"] {
+    // the Drude fixtures arrive with spec 0.2.0
+    let drude = ["drude-nvt.toml"];
+    let drude = drude.into_iter().filter(|n| runs.join(n).is_file());
+    for name in ["argon-nvt.toml", "harmonic-nve.toml"]
+        .into_iter()
+        .chain(drude)
+    {
         let config = load_run_config(&runs.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         let package = read_package(&config.system_dir()).unwrap_or_else(|e| panic!("{name}: {e}"));
         config.check_against_system(&package.system).unwrap();
