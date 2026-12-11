@@ -96,7 +96,8 @@ pub struct DrudeSettings {
     /// Cutoff of the Thole and Tang–Toennies pair terms in nm, applied to the distance of each
     /// pair of particles.
     pub thole_cutoff_nm: f64,
-    /// Tang–Toennies damping entries; an atom type appears in at most one.
+    /// Tang–Toennies damping entries; an atom type appears in at most one, every atom of a
+    /// damped type has a Drude particle, and all entries have the same b, c and order.
     pub damping: Vec<TangToennies>,
 }
 
@@ -497,17 +498,20 @@ fn check_drude(
         if let Some(t) = tt.core_types.iter().find(|&&t| t >= n_types) {
             return Err(bad(format!("atom type {t}, but there are {n_types}")));
         }
-        let earlier = settings.damping[..k].iter().flat_map(|e| &e.core_types);
-        for (i, t) in tt.core_types.iter().enumerate() {
-            if tt.core_types[..i].contains(t) || earlier.clone().any(|e| e == t) {
-                return Err(bad(format!("atom type {t} is listed twice")));
-            }
+        let mut earlier = settings.damping[..k].iter().flat_map(|e| &e.core_types);
+        if let Some(t) = earlier.find(|t| tt.core_types.contains(t)) {
+            return Err(bad(format!("atom type {t} is in an earlier entry too")));
         }
-        if !(tt.b_per_nm.is_finite() && tt.b_per_nm > 0.0 && tt.c.is_finite() && tt.c > 0.0) {
-            return Err(bad("b_per_nm and c must be finite and > 0".into()));
+        if !(tt.b_per_nm.is_finite() && tt.b_per_nm > 0.0 && tt.c.is_finite() && tt.c >= 0.0) {
+            return Err(bad(
+                "b_per_nm must be finite and > 0, c finite and >= 0".into()
+            ));
         }
-        if tt.order > 16 {
-            return Err(bad(format!("order {} is above 16", tt.order)));
+        let first = &settings.damping[0];
+        if (tt.b_per_nm, tt.c, tt.order) != (first.b_per_nm, first.c, first.order) {
+            return Err(bad(
+                "entries with different b_per_nm, c or order are not defined".into(),
+            ));
         }
         // SI Eq. 20 and 24 damp the q′–dipole terms between two Drude oscillators; an atom of a
         // damped type without a Drude particle would make the entry a silent no-op.

@@ -10,13 +10,17 @@ pub const ENERGY_TERMS_TOLERANCE: f64 = 1e-10;
 /// Wraps a provider and turns every contract violation into [`ForceError::Contract`].
 pub struct Guarded<P> {
     inner: P,
-    n_atoms: usize,
+    n_particles: usize,
 }
 
 impl<P: ForceProvider> Guarded<P> {
-    /// Wrap `inner`; the number of atoms is taken from the system at initialization.
+    /// Wrap `inner`; the number of particles (atoms, then Drude particles) is
+    /// taken from the system at initialization.
     pub fn new(inner: P) -> Self {
-        Self { inner, n_atoms: 0 }
+        Self {
+            inner,
+            n_particles: 0,
+        }
     }
 
     /// The wrapped provider.
@@ -43,7 +47,7 @@ impl<P: ForceProvider> ForceProvider for Guarded<P> {
     }
 
     fn initialize(&mut self, system: &System) -> Result<(), ForceError> {
-        self.n_atoms = system.n_atoms();
+        self.n_particles = system.n_particles();
         self.inner.initialize(system)?;
         if system.is_periodic() && !self.inner.capabilities().periodic {
             return Err(ForceError::Unsupported(format!(
@@ -61,31 +65,31 @@ impl<P: ForceProvider> ForceProvider for Guarded<P> {
         request: &EvalRequest,
         out: &mut ForceResult,
     ) -> Result<(), ForceError> {
-        if positions.len() != self.n_atoms {
+        if positions.len() != self.n_particles {
             return Err(ForceError::InvalidInput(format!(
-                "{} positions for {} atoms",
+                "{} positions for {} particles (atoms, then Drude particles)",
                 positions.len(),
-                self.n_atoms
+                self.n_particles
             )));
         }
         if let Some(bad) = positions.iter().position(|r| !finite3(r)) {
             return Err(ForceError::InvalidInput(format!(
-                "non-finite position of atom {bad}"
+                "non-finite position of particle {bad}"
             )));
         }
-        out.reset(self.n_atoms);
+        out.reset(self.n_particles);
         self.inner.evaluate(positions, cell, request, out)?;
         let name = self.inner.name();
         let violation = |what: String| Err(ForceError::Contract(format!("{name}: {what}")));
-        if out.forces.len() != self.n_atoms {
+        if out.forces.len() != self.n_particles {
             return violation(format!(
-                "returned {} forces for {} atoms",
+                "returned {} forces for {} particles",
                 out.forces.len(),
-                self.n_atoms
+                self.n_particles
             ));
         }
         if let Some(bad) = out.forces.iter().position(|f| !finite3(f)) {
-            return violation(format!("non-finite force on atom {bad}"));
+            return violation(format!("non-finite force on particle {bad}"));
         }
         match out.energy {
             Some(e) if !e.is_finite() => return violation("non-finite energy".into()),

@@ -8,12 +8,11 @@
 //!
 //! **Spec 0.2.0 proposal (provisional, POL-D3e):** packages with `spec_version` 0.2.x may carry
 //! a `drude` block per atom, `forcefield.drude` and `forcefield.lj_species_scale`. These keys
-//! are schema errors in 0.1.x packages. Range errors are `E_SCHEMA`, names of unknown atom or
-//! molecule types `E_REFERENCE`, a Drude block without `forcefield.drude` (or the reverse)
-//! `E_PARAMETERS`. The codes follow the existing ones until the spec fixes them.
+//! are schema errors in 0.1.x packages. The rules and codes are those of the draft's §5.4, §5.5
+//! and §7 (branch `claude/pol-d1-spec` of the umbrella repository, not yet approved).
 
 use crate::elements::atomic_number;
-use crate::error::{ErrorCode, SpecError, positive};
+use crate::error::{ErrorCode, SpecError, non_negative, positive};
 use crate::npy::read_vec3_array;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -121,6 +120,9 @@ struct DrudeDoc {
     k_kjmol_nm2: f64,
     mass_amu: f64,
     thole_a: f64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    description: Option<String>,
 }
 
 /// `forcefield.drude` (spec 0.2.0 proposal).
@@ -141,6 +143,9 @@ struct DampingDoc {
     b_per_nm: f64,
     c: f64,
     order: u32,
+    #[serde(default)]
+    #[allow(dead_code)]
+    description: Option<String>,
 }
 
 /// One entry of `forcefield.lj_species_scale` (spec 0.2.0 proposal).
@@ -197,7 +202,7 @@ struct ForceFieldDoc {
     #[serde(default)]
     drude: Option<DrudeSettingsDoc>,
     #[serde(default)]
-    lj_species_scale: Vec<SpeciesScaleDoc>,
+    lj_species_scale: Option<Vec<SpeciesScaleDoc>>,
 }
 
 #[derive(Deserialize)]
@@ -287,21 +292,9 @@ fn type_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
 }
 
-/// Check a package's `spec_version`: 0.1.x, or 0.2.x (the provisional Drude proposal). Returns
-/// the minor version.
-fn check_package_spec_version(value: Option<&Value>) -> Result<u32, SpecError> {
-    let text = value.and_then(Value::as_str).unwrap_or("");
-    if text.starts_with("0.2.") {
-        let patch = &text[4..];
-        if !patch.is_empty() && patch.chars().all(|c| c.is_ascii_digit()) {
-            return Ok(2);
-        }
-    }
-    check_spec_version(value).map(|()| 1)
-}
-
-/// Check `spec_version`: semver with major.minor == 0.1 (spec §9).
-pub(crate) fn check_spec_version(value: Option<&Value>) -> Result<(), SpecError> {
+/// Check `spec_version`: semver with major.minor 0.1, or 0.2 (the provisional Drude proposal).
+/// Returns the minor version.
+pub(crate) fn check_spec_version(value: Option<&Value>) -> Result<u32, SpecError> {
     let text = value.and_then(Value::as_str).unwrap_or("");
     let parts: Vec<&str> = text.split('.').collect();
     let semver = parts.len() == 3
@@ -315,14 +308,15 @@ pub(crate) fn check_spec_version(value: Option<&Value>) -> Result<(), SpecError>
             "/spec_version",
         ));
     }
-    if parts[0] != "0" || parts[1] != "1" {
-        return Err(SpecError::new(
+    match (parts[0], parts[1]) {
+        ("0", "1") => Ok(1),
+        ("0", "2") => Ok(2),
+        _ => Err(SpecError::new(
             ErrorCode::Version,
-            format!("spec_version {text} is not supported by this reader (supports 0.1.x)"),
+            format!("spec_version {text} is not supported by this reader (supports 0.1.x, 0.2.x)"),
             "/spec_version",
-        ));
+        )),
     }
-    Ok(())
 }
 
 /// Read and validate a system package directory.
@@ -348,7 +342,7 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
             "/format",
         ));
     }
-    let minor = check_package_spec_version(raw.get("spec_version"))?;
+    let minor = check_spec_version(raw.get("spec_version"))?;
     let units_ok = raw
         .get("units")
         .and_then(Value::as_object)
@@ -421,7 +415,7 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
                 }
             }
         }
-        for (k, scale) in ff.lj_species_scale.iter().enumerate() {
+        for (k, scale) in ff.lj_species_scale.iter().flatten().enumerate() {
             if let Some(m) = scale
                 .molecule_types
                 .iter()
@@ -449,6 +443,10 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
                 ));
             }
         }
+    }
+    // E_SPECIES_SCALE (spec 0.2.0 proposal)
+    if let Some(ff) = &doc.forcefield {
+        check_species_scale(ff)?;
     }
     // E_INDEX
     for (name, mt) in &doc.molecule_types {
@@ -535,6 +533,8 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
     };
     // E_PARAMETERS
     let charges_present = check_parameters(&doc)?;
+    // E_DRUDE, E_DRUDE_DAMPING (spec 0.2.0 proposal)
+    check_drude(&doc)?;
     // E_NET_CHARGE
     if periodic && charges_present {
         let total: f64 = doc
@@ -705,11 +705,8 @@ fn check_schema_ranges(doc: &SystemDoc) -> Result<(), SpecError> {
 /// Schema of the spec 0.2.0 proposal's keys: only in 0.2.x packages, and in range.
 fn check_drude_schema(doc: &SystemDoc, minor: u32) -> Result<(), SpecError> {
     let ff = doc.forcefield.as_ref();
-    let uses = doc
-        .molecule_types
-        .values()
-        .any(|m| m.atoms.iter().any(|a| a.drude.is_some()))
-        || ff.is_some_and(|f| f.drude.is_some() || !f.lj_species_scale.is_empty());
+    let uses = has_drude_blocks(doc)
+        || ff.is_some_and(|f| f.drude.is_some() || f.lj_species_scale.is_some());
     if uses && minor < 2 {
         return Err(schema(
             "drude blocks, forcefield.drude and forcefield.lj_species_scale need spec_version 0.2",
@@ -723,11 +720,10 @@ fn check_drude_schema(doc: &SystemDoc, minor: u32) -> Result<(), SpecError> {
                 && d.charge_e != 0.0
                 && positive(d.k_kjmol_nm2)
                 && positive(d.mass_amu)
-                && d.mass_amu < atom.mass_amu
                 && positive(d.thole_a);
             if !ok {
                 return Err(schema(
-                    "drude: charge_e must be non-zero, k_kjmol_nm2 > 0, 0 < mass_amu < the atom's mass_amu, thole_a > 0",
+                    "drude: charge_e must not be 0; k_kjmol_nm2, mass_amu and thole_a must be > 0",
                     format!("/molecule_types/{name}/atoms/{k}/drude"),
                 ));
             }
@@ -741,32 +737,125 @@ fn check_drude_schema(doc: &SystemDoc, minor: u32) -> Result<(), SpecError> {
                 "/forcefield/drude",
             ));
         }
-        for (k, damping) in d.damping.iter().enumerate() {
-            let ok = damping.form == "tang-toennies"
-                && !damping.core_types.is_empty()
-                && damping.core_types.iter().all(|t| type_name_ok(t))
-                && positive(damping.b_per_nm)
-                && positive(damping.c)
-                && damping.order <= 16;
+        for (k, t) in d.damping.iter().enumerate() {
+            let names = &t.core_types;
+            let ok = t.form == "tang-toennies"
+                && !names.is_empty()
+                && names
+                    .iter()
+                    .enumerate()
+                    .all(|(i, n)| type_name_ok(n) && !names[..i].contains(n))
+                && positive(t.b_per_nm)
+                && non_negative(t.c);
             if !ok {
                 return Err(schema(
-                    "damping: form \"tang-toennies\", core_types not empty, b_per_nm > 0, c > 0, order <= 16",
+                    "damping: form \"tang-toennies\", core_types (distinct, not empty), b_per_nm > 0, c >= 0",
                     format!("/forcefield/drude/damping/{k}"),
                 ));
             }
         }
     }
-    for (k, scale) in ff.lj_species_scale.iter().enumerate() {
-        let [a, b] = &scale.molecule_types;
-        let repeated = ff.lj_species_scale[..k].iter().any(|p| {
-            let [c, d] = &p.molecule_types;
-            (c == a && d == b) || (c == b && d == a)
-        });
-        if !(scale.epsilon_scale.is_finite() && scale.epsilon_scale >= 0.0) || repeated {
+    for (k, scale) in ff.lj_species_scale.iter().flatten().enumerate() {
+        if !non_negative(scale.epsilon_scale)
+            || !scale.molecule_types.iter().all(|m| type_name_ok(m))
+        {
             return Err(schema(
-                "lj_species_scale: epsilon_scale must be >= 0, each pair of molecule types once",
+                "lj_species_scale: epsilon_scale must be >= 0",
                 format!("/forcefield/lj_species_scale/{k}"),
             ));
+        }
+    }
+    Ok(())
+}
+
+fn has_drude_blocks(doc: &SystemDoc) -> bool {
+    doc.molecule_types
+        .values()
+        .any(|m| m.atoms.iter().any(|a| a.drude.is_some()))
+}
+
+/// E_SPECIES_SCALE: each unordered pair of molecule types at most once.
+fn check_species_scale(ff: &ForceFieldDoc) -> Result<(), SpecError> {
+    let list = ff.lj_species_scale.as_deref().unwrap_or_default();
+    for (k, scale) in list.iter().enumerate() {
+        let [a, b] = &scale.molecule_types;
+        if list[..k].iter().any(|p| {
+            let [c, d] = &p.molecule_types;
+            (c, d) == (a, b) || (c, d) == (b, a)
+        }) {
+            return Err(SpecError::new(
+                ErrorCode::SpeciesScale,
+                format!("lj_species_scale {k} repeats the pair [{a:?}, {b:?}]"),
+                format!("/forcefield/lj_species_scale/{k}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// E_DRUDE and E_DRUDE_DAMPING (spec 0.2.0 proposal, system-package.md §5.4).
+fn check_drude(doc: &SystemDoc) -> Result<(), SpecError> {
+    let settings = doc.forcefield.as_ref().and_then(|f| f.drude.as_ref());
+    let drude = |message: &str, at: String| Err(SpecError::new(ErrorCode::Drude, message, at));
+    match (has_drude_blocks(doc), settings) {
+        (true, None) => {
+            return drude(
+                "atoms have drude blocks, but forcefield.drude is missing",
+                "/forcefield/drude".into(),
+            );
+        }
+        (false, Some(_)) => {
+            return drude(
+                "forcefield.drude is given, but no atom has a drude block",
+                "/forcefield/drude".into(),
+            );
+        }
+        _ => {}
+    }
+    for (name, mt) in &doc.molecule_types {
+        for (k, atom) in mt.atoms.iter().enumerate() {
+            if atom
+                .drude
+                .as_ref()
+                .is_some_and(|d| d.mass_amu >= atom.mass_amu)
+            {
+                return drude(
+                    "the Drude mass must be smaller than the atom's mass_amu",
+                    format!("/molecule_types/{name}/atoms/{k}/drude"),
+                );
+            }
+        }
+    }
+    let damping = settings.map_or(&[][..], |d| &d.damping);
+    for (k, t) in damping.iter().enumerate() {
+        let bad = |message: String| {
+            Err(SpecError::new(
+                ErrorCode::DrudeDamping,
+                message,
+                format!("/forcefield/drude/damping/{k}"),
+            ))
+        };
+        let mut earlier = damping[..k].iter().flat_map(|e| &e.core_types);
+        if let Some(n) = earlier.find(|n| t.core_types.contains(n)) {
+            return bad(format!(
+                "atom type {n:?} is in an earlier damping entry too"
+            ));
+        }
+        if (t.b_per_nm, t.c, t.order) != (damping[0].b_per_nm, damping[0].c, damping[0].order) {
+            return bad("damping entries differ in b_per_nm, c or order".into());
+        }
+        for (name, mt) in &doc.molecule_types {
+            if let Some(a) = mt.atoms.iter().find(|a| {
+                a.drude.is_none()
+                    && a.atom_type
+                        .as_ref()
+                        .is_some_and(|n| t.core_types.contains(n))
+            }) {
+                return bad(format!(
+                    "atom {:?} of {name:?} has a damped type but no drude block",
+                    a.name
+                ));
+            }
         }
     }
     Ok(())
@@ -874,22 +963,6 @@ fn check_parameters(doc: &SystemDoc) -> Result<bool, SpecError> {
         ));
     }
     let parameterized = doc.forcefield.is_some();
-    let polarizable = doc
-        .molecule_types
-        .values()
-        .any(|m| m.atoms.iter().any(|a| a.drude.is_some()));
-    let drude_settings = doc.forcefield.as_ref().is_some_and(|f| f.drude.is_some());
-    if polarizable != drude_settings {
-        return Err(SpecError::new(
-            ErrorCode::Parameters,
-            if polarizable {
-                "atoms have drude blocks, but forcefield.drude is missing"
-            } else {
-                "forcefield.drude is given, but no atom has a drude block"
-            },
-            "/forcefield/drude",
-        ));
-    }
     for (name, mt) in &doc.molecule_types {
         if parameterized {
             if let Some(k) = mt
@@ -1052,6 +1125,7 @@ fn build_system(doc: &SystemDoc) -> Result<System, SpecError> {
         lj_species_scale: ff
             .lj_species_scale
             .iter()
+            .flatten()
             .map(|s| SpeciesEpsilonScale {
                 molecule_types: s.molecule_types.each_ref().map(molecule_index),
                 epsilon_scale: s.epsilon_scale,

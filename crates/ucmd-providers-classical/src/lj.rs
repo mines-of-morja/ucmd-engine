@@ -108,6 +108,12 @@ impl ForceProvider for LennardJones {
         let ff = system.forcefield.as_ref().ok_or_else(|| {
             ForceError::InvalidInput("Lennard-Jones needs a parameterized package".into())
         })?;
+        if system.n_drude() > 0 || !ff.lj_species_scale.is_empty() {
+            return Err(ForceError::Unsupported(
+                "Drude particles and lj_species_scale need the provider kind \"force-field\""
+                    .into(),
+            ));
+        }
         let types = system
             .atom_types()
             .ok_or_else(|| ForceError::InvalidInput("every atom needs an atom type".into()))?;

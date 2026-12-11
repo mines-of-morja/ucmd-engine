@@ -274,6 +274,12 @@ impl DrudeTerms {
         // a core and its Drude particle are neighbours in unwrapped space: no minimum image
         for &(core, drude, k) in &self.springs {
             let d = positions[core] - positions[drude];
+            if cell.is_some_and(|c| d.length() > c.max_minimum_image_distance()) {
+                return Err(ForceError::InvalidInput(format!(
+                    "the Drude particle of atom {core} is {} nm from its core: positions must be unwrapped, next to each other",
+                    d.length()
+                )));
+            }
             energy.spring += 0.5 * k * d.length_squared();
             let f = d * -k;
             forces[core] += f;
