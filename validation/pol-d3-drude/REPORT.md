@@ -4,8 +4,8 @@
   spec 0.2.0 proposal writes it (umbrella PR #59, system-package.md §5.4–5.5; not approved yet).
 - **Code:** `bridge/src/ucmd_bridge/drude.py`, `model.py`, `package.py`, `openmm_backend.py`.
 - **Versions:** OpenMM 8.6.1 (Reference and CPU platforms), Python 3.13, NumPy 2.5.5, 2026-12-11.
-- **State:** model and dynamics checked on the CPU. **The GPU has not been used yet:** the timing job
-  (§5) is written but not submitted, because the queue was down.
+- **State:** model and dynamics checked on the CPU; the timing ran on the GPU (MI50, HIP mixed) on
+  2026-12-11, queue job `j20261211-223636-c97a` (§5).
 
 The test system is `bridge/tests/data/drude-ec2-lipf6.ucsys`: two EC, one Li⁺, one PF₆⁻ (28 atoms, 20
 Drude particles), OPLS&Pol's printed numbers on M1's bonded terms and geometry.
@@ -67,7 +67,7 @@ virtual environments were broken on that day. The result is `bridge/tests/data/d
 Also: `computeHeatBathEnergy` crashes the process before the first step (worked around), and OpenMM's
 kinetic energy leaves out the core–Drude relative motion with this integrator (the bridge adds it).
 
-## 5. Timing (prepared, not submitted)
+## 5. Timing
 
 Limit: at most 4× the plain LJ model (AI-2 §2.1). `provisional_package.py` writes a package for timing
 only, from M1's geometry and OPLS&Pol's printed numbers (K_LJ of PF₆⁻–PF₆⁻ is not printed and left
@@ -80,6 +80,22 @@ at 1). POL-D2's packages replace it.
     python3 tools/queue/ucmd_queue.py submit command --needs gpu-hip-mixed --priority 1 --as pol-bridge \
         --title "POL-D3 timing: complete Drude model against LJ" -- \
         bash $T/run_gpu.sh $T/timing.py $M1 $T/out/provisional-drude.ucsys --out $T/out/timing_hip.json
+
+**GPU result** (2026-12-11 23:37–23:42 CET, queue job `j20261211-223636-c97a`, OpenMM 8.5 HIP mixed, MI50,
+10 000 steps per variant; the CPU was busy with a Psi4 job and a game, so absolute speeds are low, and the
+ratios are what counts). Output `out/timing_hip.json` (ignored by git).
+
+| variant | ns/day | cost against `lj` | T | T Drude | largest core–Drude distance |
+|---|---|---|---|---|---|
+| `lj` (production) | 46.5 | 1 | 297 K | – | – |
+| `lj-nh` | 72.2 | 0.64 | 291 K | – | – |
+| `drude` (1.4 nm) | 33.5 | **1.39** | 294 K | 1.05 K | 0.0090 nm |
+| `drude-1.2` | 36.9 | 1.26 | 292 K | 1.06 K | 0.0095 nm |
+
+**The complete model is within the limit (1.39 ≤ 4) and stays stable** (`valid` in every row). The ratio is
+lower than the CPU smoke test's 2.42 because on the GPU part of the `lj` cost is the bridge's own
+Nosé–Hoover chain, which runs on the busy CPU (compare `lj-nh`); measured on an idle CPU the ratio may be
+higher, still far below 4.
 
 **CPU smoke test** (2026-12-11, 300 + 100 steps on a busy workstation, so the ratios are only indicative;
 7036 atoms, 10 744 particles). All four variants stayed finite:
