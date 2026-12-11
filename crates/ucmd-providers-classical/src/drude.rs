@@ -325,3 +325,706 @@ impl DrudeTerms {
         Ok(energy)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forcefield::ForceField as FfProvider;
+    use crate::nonbonded::{CoulombMethod, Nonbonded, NonbondedConfig};
+    use crate::test_util::Rng;
+    use ucmd_core::{
+        AtomTemplate, AtomType, Bond, BondForm, CombinationRule, DrudeParams, DrudeSettings,
+        ForceField, MoleculeType, PairOverride, SpeciesEpsilonScale, TangToennies, TholeScreening,
+    };
+    use ucmd_force::testkit::{
+        FdOptions, determinism_check, energy_terms_check, evaluate_all, fd_force_check,
+        fd_virial_check, momentum_check,
+    };
+    use ucmd_force::{Capabilities, EvalRequest, ForceProvider, ForceResult};
+
+    // OPLS&Pol, SI Note 2: U = K_D d² with K_D = 500 kcal mol⁻¹ Å⁻², so k = 2 K_D in ½ k d².
+    const K: f64 = 2.0 * 500.0 * 4.184 * 100.0;
+    const A: f64 = 2.6;
+    const B: f64 = 45.0;
+    const C: f64 = 1.0;
+    const ORDER: u32 = 4;
+
+    fn drude(q: f64) -> Option<DrudeParams> {
+        Some(DrudeParams {
+            charge_e: q,
+            k_kjmol_nm2: K,
+            mass_amu: 0.4,
+            thole_a: A,
+        })
+    }
+
+    fn atom(q: f64, atom_type: usize, drude: Option<DrudeParams>) -> AtomTemplate {
+        AtomTemplate {
+            name: "X".into(),
+            element: 0,
+            mass_amu: 12.0,
+            charge_e: Some(q),
+            atom_type: Some(atom_type),
+            drude,
+        }
+    }
+
+    fn molecule(name: &str, atoms: Vec<AtomTemplate>, bonds: &[[usize; 2]]) -> MoleculeType {
+        MoleculeType {
+            name: name.into(),
+            formal_charge_e: 0,
+            atoms,
+            bonds: bonds
+                .iter()
+                .map(|&atoms| Bond {
+                    atoms,
+                    form: Some(BondForm::Harmonic {
+                        r0_nm: 0.15,
+                        k_kjmol_nm2: 2.0e5,
+                    }),
+                })
+                .collect(),
+            angles: vec![],
+            dihedrals: vec![],
+            impropers: vec![],
+            constraints: vec![],
+        }
+    }
+
+    /// Test numbers, not a force field: types 0 and 1 for molecules, 2 the damped cation.
+    fn force_field() -> ForceField {
+        let t = |name: &str, sigma_nm, epsilon_kjmol| AtomType {
+            name: name.into(),
+            sigma_nm,
+            epsilon_kjmol,
+        };
+        ForceField {
+            name: "test".into(),
+            combination_rule: CombinationRule::Geometric,
+            scale_14_lj: 0.5,
+            scale_14_coulomb: 0.5,
+            atom_types: vec![t("a", 0.33, 0.4), t("h", 0.25, 0.12), t("li", 0.15, 0.69)],
+            pair_overrides: vec![],
+            drude: Some(DrudeSettings {
+                thole_screening: TholeScreening::AllDrudePairs,
+                thole_cutoff_nm: 1.2,
+                damping: vec![TangToennies {
+                    core_types: vec![2],
+                    b_per_nm: B,
+                    c: C,
+                    order: ORDER,
+                }],
+            }),
+            lj_species_scale: vec![
+                SpeciesEpsilonScale {
+                    molecule_types: [0, 0],
+                    epsilon_scale: 0.7,
+                },
+                SpeciesEpsilonScale {
+                    molecule_types: [2, 0],
+                    epsilon_scale: 0.4,
+                },
+            ],
+        }
+    }
+
+    /// Type 0: a five-atom chain, four polarizable atoms and one that is not, with excluded and
+    /// 1-4 pairs; type 1: a polarizable, damped cation; type 2: a polarizable anion.
+    fn types() -> Vec<MoleculeType> {
+        vec![
+            molecule(
+                "chain",
+                vec![
+                    atom(0.35, 0, drude(-1.5)),
+                    atom(-0.55, 0, drude(-1.3)),
+                    atom(0.2, 0, drude(-1.735)),
+                    atom(-0.15, 0, drude(-1.1)),
+                    atom(0.15, 1, None),
+                ],
+                &[[0, 1], [1, 2], [2, 3], [3, 4]],
+            ),
+            molecule("cation", vec![atom(1.0, 2, drude(-0.24))], &[]),
+            molecule("anion", vec![atom(-1.0, 0, drude(-1.6))], &[]),
+        ]
+    }
+
+    fn system(counts: [usize; 3], periodic: bool, ff: ForceField) -> System {
+        let components: Vec<_> = counts.into_iter().enumerate().collect();
+        System::new("drude", types(), &components, Some(ff), [periodic; 3]).unwrap()
+    }
+
+    /// Molecules on a grid, the Drude particles up to 0.01 nm from their cores.
+    fn positions(system: &System, seed: u64) -> Vec<Vec3> {
+        let mut rng = Rng(seed | 1);
+        let mut jitter = |scale: f64| {
+            (Vec3::new(rng.uniform(), rng.uniform(), rng.uniform()) - Vec3::splat(0.5)) * scale
+        };
+        let mut x = Vec::new();
+        for (k, instance) in system.instances.iter().enumerate() {
+            let origin = Vec3::new(
+                0.3 + 0.75 * (k % 3) as f64,
+                0.3 + 0.45 * (k / 3 % 3) as f64,
+                0.3 + 0.45 * (k / 9) as f64,
+            );
+            let n = system.molecule_types[instance.molecule_type].atoms.len();
+            for a in 0..n {
+                let up = if a % 2 == 0 { 0.04 } else { -0.04 };
+                x.push(origin + Vec3::new(0.125 * a as f64, up, 0.03 * a as f64) + jitter(0.04));
+            }
+        }
+        // the cations 0.2 nm below an atom of a chain: inside the range of the damping
+        let cations = system.instances.iter().filter(|i| i.molecule_type == 1);
+        for (k, cation) in cations.enumerate() {
+            x[cation.first_atom] = x[5 * k + 1] + Vec3::new(0.02, 0.01, -0.2);
+        }
+        for d in system.drude_sites() {
+            x.push(x[d.atom] + jitter(0.02));
+        }
+        x
+    }
+
+    fn cell() -> Cell {
+        Cell::new(
+            [[3.2, 0.0, 0.0], [0.3, 3.1, 0.0], [-0.2, 0.4, 3.15]],
+            [true; 3],
+        )
+        .unwrap()
+    }
+
+    fn nonbonded(system: &System, config: NonbondedConfig) -> Nonbonded {
+        let mut p = Nonbonded::new("nonbonded", config);
+        p.initialize(system).unwrap();
+        p
+    }
+
+    fn pme() -> NonbondedConfig {
+        NonbondedConfig {
+            cutoff_nm: Some(1.1),
+            coulomb: Some(CoulombMethod::Pme),
+            pme_grid: Some([30, 30, 30]),
+            ..NonbondedConfig::default()
+        }
+    }
+
+    fn term(out: &ForceResult, name: &str) -> f64 {
+        out.energy_terms
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no term {name}"))
+            .1
+    }
+
+    fn close(got: f64, expected: f64, tolerance: f64) {
+        assert!(
+            (got - expected).abs() <= tolerance * expected.abs(),
+            "{got:.15e} vs {expected:.15e}"
+        );
+    }
+
+    // --- closed forms -------------------------------------------------------------------------
+
+    #[test]
+    fn damping_functions_have_their_known_values() {
+        // S(x = 2) = 1 − 2 e⁻²; f_TT(y = 1, N = 4) = 1 − (65/24)/e; both → 0 at r = 0
+        close(
+            thole_screening(0.1, 20.0),
+            1.0 - 2.0 * (-2.0f64).exp(),
+            1e-15,
+        );
+        close(
+            tang_toennies(1.0 / 45.0, 45.0, 1.0, 4),
+            1.0 - 65.0 / 24.0 * (-1.0f64).exp(),
+            1e-12,
+        );
+        assert_eq!(thole_screening(0.0, 20.0), 0.0);
+        assert_eq!(tang_toennies(0.0, 45.0, 1.0, 4), 0.0);
+    }
+
+    /// Two polarizable ions, no LJ: the energy written out, SI Eqs. 9 and 20, 21, 24.
+    fn two_ions(types: [usize; 2]) -> (ForceResult, f64, f64) {
+        let mut ff = force_field();
+        ff.atom_types.iter_mut().for_each(|t| t.epsilon_kjmol = 0.0);
+        let (q, qd) = ([1.0, -1.0], [0.24, 1.6]); // q′ and q_D of cation, anion (types 1, 2)
+        let mut counts = [0; 3];
+        types.iter().for_each(|&t| counts[t] += 1);
+        let system = system(counts, false, ff);
+        // along a line, so every distance is exact by hand: cores 0.2 apart, Drude particles
+        // 0.004 and 0.007 towards +x
+        let (r, d1, d2) = (0.2, 0.004, 0.007);
+        let x = [0.0, r, d1, r + d2].map(|x| Vec3::new(x, 0.0, 0.0));
+        let out = evaluate_all(
+            &mut nonbonded(&system, NonbondedConfig::default()),
+            &x,
+            None,
+        )
+        .unwrap();
+        let [q1, q2] = types.map(|t| q[t - 1]);
+        let [qd1, qd2] = types.map(|t| qd[t - 1]);
+        let alpha = |qd: f64| COULOMB_KJMOL_NM_E2 * qd * qd / K;
+        let s = A / (alpha(qd1) * alpha(qd2)).powf(1.0 / 6.0);
+        let big_s = |r: f64| 1.0 - (1.0 + s * r / 2.0) * (-s * r).exp();
+        let damped = types.contains(&1);
+        let f = |r: f64| {
+            let y = B * r;
+            let sum = 1.0 + y + y * y / 2.0 + y * y * y / 6.0 + y * y * y * y / 24.0;
+            if damped {
+                1.0 - C * (-y).exp() * sum
+            } else {
+                1.0
+            }
+        };
+        let (r_dd, r_kn, r_nk) = (r + d2 - d1, r + d2, r - d1);
+        let electrostatic = COULOMB_KJMOL_NM_E2
+            * ((q1 * q2 + f(r) * (q1 * qd2 + qd1 * q2) + big_s(r) * qd1 * qd2) / r
+                + big_s(r_dd) * qd1 * qd2 / r_dd
+                + (f(r_kn) * q1 * -qd2 - big_s(r_kn) * qd1 * qd2) / r_kn
+                + (f(r_nk) * q2 * -qd1 - big_s(r_nk) * qd1 * qd2) / r_nk);
+        let spring = 0.5 * K * (d1 * d1 + d2 * d2);
+        (out, electrostatic, spring)
+    }
+
+    #[test]
+    fn thole_pair_matches_its_closed_form() {
+        // anion–anion: not damped, so the Thole screening alone
+        let (out, electrostatic, spring) = two_ions([2, 2]);
+        close(term(&out, "drude_spring"), spring, 1e-14);
+        assert_eq!(term(&out, "tang_toennies"), 0.0);
+        assert!(term(&out, "thole").abs() > 1e-3);
+        close(
+            term(&out, "coulomb") + term(&out, "thole"),
+            electrostatic,
+            1e-13,
+        );
+        close(out.energy.unwrap(), electrostatic + spring, 1e-13);
+    }
+
+    #[test]
+    fn tang_toennies_pair_matches_its_closed_form() {
+        // cation–anion: both corrections
+        let (out, electrostatic, spring) = two_ions([1, 2]);
+        assert!(term(&out, "tang_toennies").abs() > 1e-3);
+        assert!(term(&out, "thole").abs() > 1e-6);
+        close(out.energy.unwrap(), electrostatic + spring, 1e-13);
+    }
+
+    /// The whole model of the spec draft (§5.4, §5.5), written down literally over charge sites:
+    /// no real/reciprocal split, no corrections. Non-periodic. (U_elec, U_LJ, U_spring).
+    fn literal_energy(system: &System, x: &[Vec3]) -> (f64, f64, f64) {
+        let n = system.n_atoms();
+        let ff = system.forcefield.as_ref().unwrap();
+        let (q, types) = (system.charges().unwrap(), system.atom_types().unwrap());
+        // per atom: sites (position, charge) of the induced dipole, α
+        let mut dipole: Vec<Vec<(Vec3, f64)>> = vec![vec![]; n];
+        let mut alpha = vec![0.0; n];
+        let mut spring = 0.0;
+        for (k, d) in system.drude_sites().iter().enumerate() {
+            let p = d.params;
+            dipole[d.atom] = vec![(x[d.atom], -p.charge_e), (x[n + k], p.charge_e)];
+            alpha[d.atom] = p.alpha_nm3();
+            spring += 0.5 * p.k_kjmol_nm2 * (x[n + k] - x[d.atom]).length_squared();
+        }
+        let (mut elec, mut lj) = (0.0, 0.0);
+        for i in 0..n {
+            for j in i + 1..n {
+                let (mi, mj) = (system.molecule_index()[i], system.molecule_index()[j]);
+                let (ti, tj) = (
+                    system.instances[mi as usize].molecule_type,
+                    system.instances[mj as usize].molecule_type,
+                );
+                let (w, w_lj) = match (mi == mj, j - i) {
+                    (true, 1 | 2) => (0.0, 0.0),
+                    (true, 3) => (ff.scale_14_coulomb, ff.scale_14_lj),
+                    _ => (1.0, 1.0),
+                };
+                let (sigma, epsilon) = ff.pair(types[i], types[j]);
+                let s6 = (sigma / (x[i] - x[j]).length()).powi(6);
+                lj += w_lj * ff.species_epsilon_scale(ti, tj) * 4.0 * epsilon * (s6 * s6 - s6);
+                let both = !dipole[i].is_empty() && !dipole[j].is_empty();
+                let f = |r: f64| {
+                    if both && (types[i] == 2 || types[j] == 2) && r < 1.2 {
+                        tang_toennies(r, B, C, ORDER)
+                    } else {
+                        1.0
+                    }
+                };
+                let mut sum = w * q[i] * q[j] / (x[i] - x[j]).length();
+                for &(p, qp) in &dipole[j] {
+                    let r = (x[i] - p).length();
+                    sum += w * f(r) * q[i] * qp / r;
+                }
+                for &(p, qp) in &dipole[i] {
+                    let r = (x[j] - p).length();
+                    sum += w * f(r) * q[j] * qp / r;
+                }
+                let s = A / (alpha[i] * alpha[j]).powf(1.0 / 6.0);
+                for &(pi, qi) in &dipole[i] {
+                    for &(pj, qj) in &dipole[j] {
+                        let r = (pi - pj).length();
+                        let g = if r < 1.2 { thole_screening(r, s) } else { w };
+                        sum += g * qi * qj / r;
+                    }
+                }
+                elec += COULOMB_KJMOL_NM_E2 * sum;
+            }
+        }
+        (elec, lj, spring)
+    }
+
+    /// Exclusions, 1-4 weights, Thole at full weight on excluded pairs, TT on cation pairs only,
+    /// undamped pairs with the non-polarizable atom, and K_LJ: against the literal sum.
+    #[test]
+    fn direct_energies_match_the_literal_sum_over_charge_sites() {
+        let system = system([4, 2, 2], false, force_field());
+        let x = positions(&system, 11);
+        let mut p = nonbonded(&system, NonbondedConfig::default());
+        let out = evaluate_all(&mut p, &x, None).unwrap();
+        let (elec, lj, spring) = literal_energy(&system, &x);
+        close(
+            term(&out, "coulomb") + term(&out, "thole") + term(&out, "tang_toennies"),
+            elec,
+            1e-11,
+        );
+        close(term(&out, "lj") + term(&out, "lj14"), lj, 1e-12);
+        close(term(&out, "drude_spring"), spring, 1e-13);
+        close(out.energy.unwrap(), elec + lj + spring, 1e-11);
+    }
+
+    /// The Ewald split must not change the energy: own pairs (core and Drude particle, also
+    /// when they coincide), excluded and 1-4 pairs, and self energies of all particles.
+    #[test]
+    fn ewald_energy_with_drude_particles_does_not_depend_on_alpha() {
+        let system = system([3, 2, 2], true, force_field());
+        let mut x = positions(&system, 3);
+        let n = system.n_atoms();
+        x[n] = x[0]; // exactly on its core
+        x[n + 1] = x[1] + Vec3::new(1e-7, 0.0, 0.0); // within the series of the own-pair term
+        let cell = Cell::new(
+            [[3.4, 0.0, 0.0], [0.0, 3.4, 0.0], [0.0, 0.0, 3.4]],
+            [true; 3],
+        );
+        let cell = cell.unwrap();
+        let coulomb = |alpha: f64| {
+            let config = NonbondedConfig {
+                cutoff_nm: Some(1.45),
+                coulomb: Some(CoulombMethod::Ewald),
+                ewald_alpha_per_nm: Some(alpha),
+                ewald_tolerance: 1e-14,
+                ..NonbondedConfig::default()
+            };
+            let out = evaluate_all(&mut nonbonded(&system, config), &x, Some(&cell)).unwrap();
+            (term(&out, "coulomb"), out.forces)
+        };
+        let (e1, f1) = coulomb(4.0);
+        let (e2, f2) = coulomb(4.6);
+        close(e1, e2, 1e-9);
+        for (a, b) in f1.iter().zip(&f2) {
+            assert!((*a - *b).length() < 1e-4, "{a} vs {b}");
+        }
+    }
+
+    // --- finite differences -------------------------------------------------------------------
+
+    #[derive(Clone, Copy, Debug)]
+    enum Which {
+        Spring,
+        Thole,
+        TangToennies,
+    }
+
+    /// One Drude term alone, as a provider for the test kit.
+    struct One {
+        which: Which,
+        topology: PairTopology,
+        terms: DrudeTerms,
+    }
+
+    impl One {
+        fn new(system: &System, which: Which) -> Self {
+            let topology = Particles::new(system, system.charges().unwrap()).topology;
+            let terms = DrudeTerms::new(system, &topology, 0.1).unwrap().unwrap();
+            let mut one = Self {
+                which,
+                topology,
+                terms,
+            };
+            match which {
+                Which::Spring => one.terms.sites.iter_mut().for_each(|s| {
+                    s.dipole = 0.0;
+                    s.permanent = 0.0;
+                }),
+                // δδ = 0 for every pair would also remove TT, so TT is the difference below
+                Which::Thole => {
+                    one.terms.springs.clear();
+                    one.terms.damping = None;
+                }
+                Which::TangToennies => one.terms.springs.clear(),
+            }
+            one
+        }
+
+        fn eval(&mut self, x: &[Vec3], cell: Option<&Cell>) -> (DrudeEnergy, Vec<Vec3>, Mat3) {
+            let (mut f, mut w) = (vec![Vec3::ZERO; x.len()], Mat3::ZERO);
+            let e = self
+                .terms
+                .evaluate(x, cell, &self.topology, &mut f, &mut w)
+                .unwrap();
+            (e, f, w)
+        }
+    }
+
+    impl ForceProvider for One {
+        fn name(&self) -> &str {
+            "one"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                periodic: true,
+                virial: true,
+                energy_terms: false,
+                deterministic: true,
+            }
+        }
+        fn initialize(&mut self, _: &System) -> Result<(), ForceError> {
+            Ok(())
+        }
+        fn evaluate(
+            &mut self,
+            x: &[Vec3],
+            cell: Option<&Cell>,
+            _: &EvalRequest,
+            out: &mut ForceResult,
+        ) -> Result<(), ForceError> {
+            let (e, mut f, mut w) = self.eval(x, cell);
+            let energy = match self.which {
+                Which::Spring => e.spring,
+                Which::Thole => e.thole,
+                Which::TangToennies => {
+                    let damping = self.terms.damping.take();
+                    let (_, f0, w0) = self.eval(x, cell);
+                    self.terms.damping = damping;
+                    f.iter_mut().zip(&f0).for_each(|(a, b)| *a -= *b);
+                    w -= w0;
+                    e.tang_toennies
+                }
+            };
+            assert!(energy.abs() > 1e-3, "{:?} does nothing here", self.which);
+            out.energy = Some(energy);
+            out.forces = f;
+            out.virial = Some(w);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn every_term_passes_finite_differences() {
+        let cell = cell();
+        // The terms are sums of pair energies of up to 1e3 kJ/mol that largely cancel, so a
+        // central difference of step 1e-5 nm carries about 1e-8 to 1e-7 kJ/mol/nm of rounding.
+        // Components below 1 kJ/mol/nm (the largest are above 1e3) are therefore compared
+        // absolutely, to 1e-6 kJ/mol/nm.
+        let options = FdOptions {
+            min_force: 1.0,
+            ..FdOptions::default()
+        };
+        for (periodic, cell) in [(false, None), (true, Some(&cell))] {
+            let system = system([3, 2, 2], periodic, force_field());
+            let mut x = positions(&system, 21);
+            if let Some(c) = cell {
+                // a cation and its Drude particle in the next cell: their pairs with the other
+                // molecules need the minimum image
+                let d = system
+                    .drude_sites()
+                    .iter()
+                    .position(|d| d.params.charge_e == -0.24);
+                let (atom, d) = (system.drude_sites()[d.unwrap()].atom, d.unwrap());
+                for p in [atom, system.n_atoms() + d] {
+                    x[p] += c.rows()[0];
+                }
+            }
+            for which in [Which::Spring, Which::Thole, Which::TangToennies] {
+                let mut p = One::new(&system, which);
+                let f = fd_force_check(&mut p, &x, cell, &options).unwrap();
+                assert!(f.max_rel_error < 1e-6, "{which:?}: {f:?}");
+                let w = fd_virial_check(&mut p, &x, cell, 1e-6).unwrap();
+                assert!(
+                    w.max_rel_error < 1e-6 && w.asymmetry < 1e-12,
+                    "{which:?}: {w:?}"
+                );
+                assert!(momentum_check(&mut p, &x, cell).unwrap() < 1e-12);
+                let out = evaluate_all(&mut p, &x, cell).unwrap();
+                println!(
+                    "{which:?} periodic={periodic}: E {:.3}, max |F| {:.1}, errors: forces {:.1e}, virial {:.1e}",
+                    out.energy.unwrap(),
+                    out.forces.iter().map(|f| f.length()).fold(0.0, f64::max),
+                    f.max_rel_error,
+                    w.max_rel_error
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_complete_model_passes_the_test_kit() {
+        // non-periodic, direct
+        let open = system([3, 2, 2], false, force_field());
+        let x = positions(&open, 8);
+        let mut p = FfProvider::new("force-field", NonbondedConfig::default());
+        p.initialize(&open).unwrap();
+        let f = fd_force_check(&mut p, &x, None, &FdOptions::default()).unwrap();
+        assert!(f.max_rel_error < 1e-6, "{f:?}");
+        let w = fd_virial_check(&mut p, &x, None, 1e-6).unwrap();
+        assert!(w.max_rel_error < 1e-6, "{w:?}");
+        println!(
+            "direct: forces {:.1e}, virial {:.1e}",
+            f.max_rel_error, w.max_rel_error
+        );
+        assert!(momentum_check(&mut p, &x, None).unwrap() < 1e-10);
+        assert!(energy_terms_check(&mut p, &x, None).unwrap() < 1e-12);
+        // periodic, PME, triclinic
+        let system = system([3, 2, 2], true, force_field());
+        let cell = cell();
+        let x = positions(&system, 8);
+        let mut p = FfProvider::new("force-field", pme());
+        p.initialize(&system).unwrap();
+        let f = fd_force_check(&mut p, &x, Some(&cell), &FdOptions::default()).unwrap();
+        assert!(f.max_rel_error < 1e-6, "{f:?}");
+        let w = fd_virial_check(&mut p, &x, Some(&cell), 1e-6).unwrap();
+        assert!(w.max_rel_error < 1e-6, "{w:?}");
+        println!(
+            "pme: forces {:.1e}, virial {:.1e}",
+            f.max_rel_error, w.max_rel_error
+        );
+        assert!(determinism_check(&mut p, &x, Some(&cell)).unwrap());
+        assert!(energy_terms_check(&mut p, &x, Some(&cell)).unwrap() < 1e-12);
+    }
+
+    // --- the species ε scale ------------------------------------------------------------------
+
+    fn lj_terms(ff: ForceField, dispersion_correction: bool) -> (f64, f64) {
+        let system = system([6, 2, 2], true, ff);
+        let x = positions(&system, 5);
+        let config = NonbondedConfig {
+            dispersion_correction,
+            ..pme()
+        };
+        let out = evaluate_all(&mut nonbonded(&system, config), &x, Some(&cell())).unwrap();
+        (term(&out, "lj"), term(&out, "lj14"))
+    }
+
+    fn scaled(entries: &[([usize; 2], f64)]) -> ForceField {
+        ForceField {
+            lj_species_scale: entries
+                .iter()
+                .map(|&(molecule_types, epsilon_scale)| SpeciesEpsilonScale {
+                    molecule_types,
+                    epsilon_scale,
+                })
+                .collect(),
+            ..force_field()
+        }
+    }
+
+    #[test]
+    fn a_scale_on_every_pair_scales_lj_lj14_and_the_tail() {
+        let all = [[0, 0], [0, 1], [0, 2], [1, 1], [1, 2], [2, 2]];
+        for tail in [false, true] {
+            let (lj, lj14) = lj_terms(scaled(&[]), tail);
+            let (lj_k, lj14_k) = lj_terms(scaled(&all.map(|p| (p, 0.6))), tail);
+            close(lj_k, 0.6 * lj, 1e-12);
+            close(lj14_k, 0.6 * lj14, 1e-12);
+        }
+        // the tail alone
+        let tail = |ff: &ForceField| lj_terms(ff.clone(), true).0 - lj_terms(ff.clone(), false).0;
+        let plain = tail(&scaled(&[]));
+        assert!(plain < -1e-2);
+        close(tail(&scaled(&all.map(|p| (p, 0.6)))), 0.6 * plain, 1e-9);
+    }
+
+    #[test]
+    fn a_scale_acts_on_its_pair_of_species_only() {
+        let (lj, lj14) = lj_terms(scaled(&[]), true);
+        // ε linear in K: E(K) = E(1) + (K − 1) E_pair, so E_pair from K = 0, then K = 0.4
+        for pair in [[0, 0], [2, 0], [1, 2]] {
+            let (zero, zero14) = lj_terms(scaled(&[(pair, 0.0)]), true);
+            let (k, k14) = lj_terms(scaled(&[(pair, 0.4)]), true);
+            close(k, lj + (0.4 - 1.0) * (lj - zero), 1e-12);
+            assert!((lj - zero).abs() > 1e-6, "{pair:?} has no LJ here");
+            // intramolecular 1-4 pairs belong to the pair (A, A)
+            if pair == [0, 0] {
+                assert_eq!(zero14, 0.0);
+                close(k14, 0.4 * lj14, 1e-12);
+            } else {
+                assert_eq!(k14, lj14);
+            }
+        }
+        // and all species pairs together make up the whole
+        let sum: f64 = [[0, 0], [0, 1], [0, 2], [1, 1], [1, 2], [2, 2]]
+            .map(|p| lj - lj_terms(scaled(&[(p, 0.0)]), true).0)
+            .iter()
+            .sum();
+        close(sum, lj, 1e-9);
+    }
+
+    #[test]
+    fn a_scale_multiplies_pair_overrides_too() {
+        let with_override = |entries: &[([usize; 2], f64)]| {
+            let mut ff = scaled(entries);
+            ff.pair_overrides.push(PairOverride {
+                types: [0, 0],
+                sigma_nm: 0.3,
+                epsilon_kjmol: 0.9,
+            });
+            lj_terms(ff, false).1
+        };
+        close(
+            with_override(&[([0, 0], 0.5)]),
+            0.5 * with_override(&[]),
+            1e-12,
+        );
+    }
+
+    // --- threads, errors ----------------------------------------------------------------------
+
+    #[test]
+    fn results_do_not_depend_on_the_thread_count() {
+        let system = system([6, 3, 3], true, force_field());
+        let (x, cell) = (positions(&system, 2), cell());
+        let run = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let out = pool
+                .install(|| evaluate_all(&mut nonbonded(&system, pme()), &x, Some(&cell)).unwrap());
+            let forces: Vec<_> = out
+                .forces
+                .iter()
+                .flat_map(|f| f.to_array().map(f64::to_bits))
+                .collect();
+            (forces, out.energy.map(f64::to_bits))
+        };
+        assert!(run(1) == run(8));
+    }
+
+    #[test]
+    fn bad_input_is_an_error() {
+        let system = system([3, 1, 1], true, force_field());
+        let (x, cell) = (positions(&system, 2), cell());
+        let mut p = nonbonded(&system, pme());
+        // atoms only: the Drude positions are missing
+        let atoms = &x[..system.n_atoms()];
+        let error = evaluate_all(&mut p, atoms, Some(&cell)).unwrap_err();
+        assert!(matches!(error, ForceError::InvalidInput(_)), "{error}");
+        // a Drude particle wrapped to the other side of the cell
+        let mut wrapped = x.clone();
+        wrapped[system.n_atoms()] += cell.rows()[0];
+        let error = evaluate_all(&mut p, &wrapped, Some(&cell)).unwrap_err();
+        assert!(error.to_string().contains("unwrapped"), "{error}");
+        // the Thole cutoff does not fit into the cell
+        let mut ff = force_field();
+        ff.drude.as_mut().unwrap().thole_cutoff_nm = 1.5;
+        let system = System::new("d", types(), &[(0, 3), (1, 1), (2, 1)], Some(ff), [true; 3]);
+        let error = evaluate_all(&mut nonbonded(&system.unwrap(), pme()), &x, Some(&cell));
+        assert!(error.unwrap_err().to_string().contains("thole_cutoff_nm"));
+    }
+}
