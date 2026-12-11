@@ -1,0 +1,1225 @@
+{
+ "format": "ucmd-system",
+ "spec_version": "0.2.0",
+ "name": "drude-ec2-lipf6",
+ "description": "Test fixture of the bridge's Drude backend: see make_drude_fixture.py",
+ "units": {
+  "angle": "deg",
+  "charge": "e",
+  "energy": "kJ/mol",
+  "length": "nm",
+  "mass": "amu",
+  "temperature": "K",
+  "time": "ps"
+ },
+ "periodicity": [
+  true,
+  true,
+  true
+ ],
+ "cell_nm": [
+  [
+   3.0,
+   0.0,
+   0.0
+  ],
+  [
+   0.0,
+   3.0,
+   0.0
+  ],
+  [
+   0.0,
+   0.0,
+   3.0
+  ]
+ ],
+ "atom_count": 28,
+ "molecule_types": {
+  "Li": {
+   "atoms": [
+    {
+     "charge_e": 1.0,
+     "element": "Li",
+     "mass_amu": 6.941,
+     "name": "Li",
+     "type": "Li.Li",
+     "drude": {
+      "charge_e": -0.23920270715479844,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    }
+   ],
+   "bonds": [],
+   "description": "lithium cation",
+   "formal_charge_e": 1
+  },
+  "PF6": {
+   "angles": [
+    {
+     "atoms": [
+      1,
+      0,
+      3
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      1,
+      0,
+      4
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      1,
+      0,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      1,
+      0,
+      6
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      2,
+      0,
+      3
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      2,
+      0,
+      4
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      2,
+      0,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      2,
+      0,
+      6
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      3,
+      0,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      3,
+      0,
+      6
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      4,
+      0,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    },
+    {
+     "atoms": [
+      4,
+      0,
+      6
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 1165.0,
+      "theta0_deg": 90.0
+     }
+    }
+   ],
+   "atoms": [
+    {
+     "charge_e": 1.34,
+     "element": "P",
+     "mass_amu": 30.974,
+     "name": "P",
+     "type": "PF6.P",
+     "drude": {
+      "charge_e": -2.7218039719337583,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.39,
+     "element": "F",
+     "mass_amu": 18.998,
+     "name": "F1",
+     "type": "PF6.FP",
+     "drude": {
+      "charge_e": -1.0469838479653695,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.39,
+     "element": "F",
+     "mass_amu": 18.998,
+     "name": "F2",
+     "type": "PF6.FP",
+     "drude": {
+      "charge_e": -1.0469838479653695,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.39,
+     "element": "F",
+     "mass_amu": 18.998,
+     "name": "F3",
+     "type": "PF6.FP",
+     "drude": {
+      "charge_e": -1.0469838479653695,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.39,
+     "element": "F",
+     "mass_amu": 18.998,
+     "name": "F4",
+     "type": "PF6.FP",
+     "drude": {
+      "charge_e": -1.0469838479653695,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.39,
+     "element": "F",
+     "mass_amu": 18.998,
+     "name": "F5",
+     "type": "PF6.FP",
+     "drude": {
+      "charge_e": -1.0469838479653695,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.39,
+     "element": "F",
+     "mass_amu": 18.998,
+     "name": "F6",
+     "type": "PF6.FP",
+     "drude": {
+      "charge_e": -1.0469838479653695,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    }
+   ],
+   "bonds": [
+    {
+     "atoms": [
+      0,
+      1
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 310000.0,
+      "r0_nm": 0.1606
+     }
+    },
+    {
+     "atoms": [
+      0,
+      2
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 310000.0,
+      "r0_nm": 0.1606
+     }
+    },
+    {
+     "atoms": [
+      0,
+      3
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 310000.0,
+      "r0_nm": 0.1606
+     }
+    },
+    {
+     "atoms": [
+      0,
+      4
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 310000.0,
+      "r0_nm": 0.1606
+     }
+    },
+    {
+     "atoms": [
+      0,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 310000.0,
+      "r0_nm": 0.1606
+     }
+    },
+    {
+     "atoms": [
+      0,
+      6
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 310000.0,
+      "r0_nm": 0.1606
+     }
+    }
+   ],
+   "description": "hexafluorophosphate anion",
+   "formal_charge_e": -1
+  },
+  "EC": {
+   "angles": [
+    {
+     "atoms": [
+      3,
+      2,
+      1
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 694.544,
+      "theta0_deg": 116.9
+     }
+    },
+    {
+     "atoms": [
+      2,
+      3,
+      6
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 292.88,
+      "theta0_deg": 109.5
+     }
+    },
+    {
+     "atoms": [
+      2,
+      3,
+      7
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 292.88,
+      "theta0_deg": 109.5
+     }
+    },
+    {
+     "atoms": [
+      2,
+      3,
+      4
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 418.4,
+      "theta0_deg": 109.5
+     }
+    },
+    {
+     "atoms": [
+      6,
+      3,
+      7
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 276.144,
+      "theta0_deg": 107.8
+     }
+    },
+    {
+     "atoms": [
+      6,
+      3,
+      4
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 313.8,
+      "theta0_deg": 110.7
+     }
+    },
+    {
+     "atoms": [
+      7,
+      3,
+      4
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 313.8,
+      "theta0_deg": 110.7
+     }
+    },
+    {
+     "atoms": [
+      3,
+      4,
+      8
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 313.8,
+      "theta0_deg": 110.7
+     }
+    },
+    {
+     "atoms": [
+      3,
+      4,
+      9
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 313.8,
+      "theta0_deg": 110.7
+     }
+    },
+    {
+     "atoms": [
+      3,
+      4,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 418.4,
+      "theta0_deg": 109.5
+     }
+    },
+    {
+     "atoms": [
+      8,
+      4,
+      9
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 276.144,
+      "theta0_deg": 107.8
+     }
+    },
+    {
+     "atoms": [
+      8,
+      4,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 292.88,
+      "theta0_deg": 109.5
+     }
+    },
+    {
+     "atoms": [
+      9,
+      4,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 292.88,
+      "theta0_deg": 109.5
+     }
+    },
+    {
+     "atoms": [
+      4,
+      5,
+      1
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 694.544,
+      "theta0_deg": 116.9
+     }
+    },
+    {
+     "atoms": [
+      2,
+      1,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 694.544,
+      "theta0_deg": 123.4
+     }
+    },
+    {
+     "atoms": [
+      2,
+      1,
+      0
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 694.544,
+      "theta0_deg": 123.4
+     }
+    },
+    {
+     "atoms": [
+      5,
+      1,
+      0
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_rad2": 694.544,
+      "theta0_deg": 123.4
+     }
+    }
+   ],
+   "atoms": [
+    {
+     "charge_e": -0.6461,
+     "element": "O",
+     "mass_amu": 15.9994,
+     "name": "O10",
+     "type": "EC.O22",
+     "drude": {
+      "charge_e": -1.4172687357711533,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": 0.9261,
+     "element": "C",
+     "mass_amu": 12.011,
+     "name": "C9",
+     "type": "EC.C22",
+     "drude": {
+      "charge_e": -1.9300747971775318,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.4304,
+     "element": "O",
+     "mass_amu": 15.9994,
+     "name": "O1",
+     "type": "EC.O21",
+     "drude": {
+      "charge_e": -1.3272942806099497,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": 0.179,
+     "element": "C",
+     "mass_amu": 12.011,
+     "name": "C2",
+     "type": "EC.C21",
+     "drude": {
+      "charge_e": -2.3041749248204457,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": 0.179,
+     "element": "C",
+     "mass_amu": 12.011,
+     "name": "C5",
+     "type": "EC.C21",
+     "drude": {
+      "charge_e": -2.3041749248204457,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": -0.4304,
+     "element": "O",
+     "mass_amu": 15.9994,
+     "name": "O8",
+     "type": "EC.O21",
+     "drude": {
+      "charge_e": -1.3272942806099497,
+      "k_kjmol_nm2": 418400.0,
+      "mass_amu": 0.4,
+      "thole_a": 2.6
+     }
+    },
+    {
+     "charge_e": 0.0557,
+     "element": "H",
+     "mass_amu": 1.008,
+     "name": "H3",
+     "type": "EC.H21"
+    },
+    {
+     "charge_e": 0.0557,
+     "element": "H",
+     "mass_amu": 1.008,
+     "name": "H4",
+     "type": "EC.H21"
+    },
+    {
+     "charge_e": 0.0557,
+     "element": "H",
+     "mass_amu": 1.008,
+     "name": "H6",
+     "type": "EC.H21"
+    },
+    {
+     "charge_e": 0.0557,
+     "element": "H",
+     "mass_amu": 1.008,
+     "name": "H7",
+     "type": "EC.H21"
+    }
+   ],
+   "bonds": [
+    {
+     "atoms": [
+      2,
+      3
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 267776.0,
+      "r0_nm": 0.141
+     }
+    },
+    {
+     "atoms": [
+      2,
+      1
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 179075.2,
+      "r0_nm": 0.1327
+     }
+    },
+    {
+     "atoms": [
+      3,
+      6
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 284512.0,
+      "r0_nm": 0.109
+     }
+    },
+    {
+     "atoms": [
+      3,
+      7
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 284512.0,
+      "r0_nm": 0.109
+     }
+    },
+    {
+     "atoms": [
+      3,
+      4
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 224262.4,
+      "r0_nm": 0.1529
+     }
+    },
+    {
+     "atoms": [
+      4,
+      8
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 284512.0,
+      "r0_nm": 0.109
+     }
+    },
+    {
+     "atoms": [
+      4,
+      9
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 284512.0,
+      "r0_nm": 0.109
+     }
+    },
+    {
+     "atoms": [
+      4,
+      5
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 267776.0,
+      "r0_nm": 0.141
+     }
+    },
+    {
+     "atoms": [
+      5,
+      1
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 179075.2,
+      "r0_nm": 0.1327
+     }
+    },
+    {
+     "atoms": [
+      1,
+      0
+     ],
+     "form": "harmonic",
+     "params": {
+      "k_kjmol_nm2": 476976.0,
+      "r0_nm": 0.1229
+     }
+    }
+   ],
+   "dihedrals": [
+    {
+     "atoms": [
+      1,
+      2,
+      3,
+      6
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.41421,
+      "c1_kjmol": 1.24265,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -1.65686,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      1,
+      2,
+      3,
+      7
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.41421,
+      "c1_kjmol": 1.24265,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -1.65686,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": -2.1966,
+      "c1_kjmol": 5.20071,
+      "c2_kjmol": 0.52719,
+      "c3_kjmol": -3.5313,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      3,
+      2,
+      1,
+      5
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 20.92,
+      "c1_kjmol": 0.0,
+      "c2_kjmol": -20.92,
+      "c3_kjmol": 0.0,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      3,
+      2,
+      1,
+      0
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 20.92,
+      "c1_kjmol": 0.0,
+      "c2_kjmol": -20.92,
+      "c3_kjmol": 0.0,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      2,
+      3,
+      4,
+      8
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.97905,
+      "c1_kjmol": 2.93716,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -3.91622,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      2,
+      3,
+      4,
+      9
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.97905,
+      "c1_kjmol": 2.93716,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -3.91622,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      2,
+      3,
+      4,
+      5
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": -1.1506,
+      "c1_kjmol": 1.1506,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": 0.0,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      6,
+      3,
+      4,
+      8
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.6276,
+      "c1_kjmol": 1.8828,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -2.5104,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      6,
+      3,
+      4,
+      9
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.6276,
+      "c1_kjmol": 1.8828,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -2.5104,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      6,
+      3,
+      4,
+      5
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.97905,
+      "c1_kjmol": 2.93716,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -3.91622,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      7,
+      3,
+      4,
+      8
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.6276,
+      "c1_kjmol": 1.8828,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -2.5104,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      7,
+      3,
+      4,
+      9
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.6276,
+      "c1_kjmol": 1.8828,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -2.5104,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      7,
+      3,
+      4,
+      5
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.97905,
+      "c1_kjmol": 2.93716,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -3.91622,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      3,
+      4,
+      5,
+      1
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": -2.1966,
+      "c1_kjmol": 5.20071,
+      "c2_kjmol": 0.52719,
+      "c3_kjmol": -3.5313,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      8,
+      4,
+      5,
+      1
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.41421,
+      "c1_kjmol": 1.24265,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -1.65686,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      9,
+      4,
+      5,
+      1
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 0.41421,
+      "c1_kjmol": 1.24265,
+      "c2_kjmol": 0.0,
+      "c3_kjmol": -1.65686,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      4,
+      5,
+      1,
+      2
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 20.92,
+      "c1_kjmol": 0.0,
+      "c2_kjmol": -20.92,
+      "c3_kjmol": 0.0,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    },
+    {
+     "atoms": [
+      4,
+      5,
+      1,
+      0
+     ],
+     "form": "ryckaert-bellemans",
+     "params": {
+      "c0_kjmol": 20.92,
+      "c1_kjmol": 0.0,
+      "c2_kjmol": -20.92,
+      "c3_kjmol": 0.0,
+      "c4_kjmol": 0.0,
+      "c5_kjmol": 0.0
+     }
+    }
+   ],
+   "formal_charge_e": 0
+  }
+ },
+ "components": [
+  {
+   "molecule_type": "Li",
+   "count": 1
+  },
+  {
+   "molecule_type": "PF6",
+   "count": 1
+  },
+  {
+   "molecule_type": "EC",
+   "count": 2
+  }
+ ],
+ "forcefield": {
+  "combination_rule": "geometric",
+  "scale_14_coulomb": 0.5,
+  "scale_14_lj": 0.5,
+  "name": "test data: OPLS&Pol SI Tables 7-10 and Fig. 2; bonded terms of the M1 package",
+  "atom_types": {
+   "Li.Li": {
+    "epsilon_kjmol": 0.6903600000000001,
+    "sigma_nm": 0.1506
+   },
+   "PF6.P": {
+    "epsilon_kjmol": 0.8368000000000001,
+    "sigma_nm": 0.37400000000000005
+   },
+   "PF6.FP": {
+    "epsilon_kjmol": 0.255224,
+    "sigma_nm": 0.3118
+   },
+   "EC.O22": {
+    "epsilon_kjmol": 0.87864,
+    "sigma_nm": 0.296
+   },
+   "EC.C22": {
+    "epsilon_kjmol": 0.29288000000000003,
+    "sigma_nm": 0.355
+   },
+   "EC.O21": {
+    "epsilon_kjmol": 0.5857600000000001,
+    "sigma_nm": 0.29
+   },
+   "EC.C21": {
+    "epsilon_kjmol": 0.276144,
+    "sigma_nm": 0.35000000000000003
+   },
+   "EC.H21": {
+    "epsilon_kjmol": 0.12552,
+    "sigma_nm": 0.25
+   }
+  },
+  "drude": {
+   "thole_screening": "all-drude-pairs",
+   "thole_cutoff_nm": 1.2,
+   "damping": [
+    {
+     "form": "tang-toennies",
+     "core_types": [
+      "Li.Li"
+     ],
+     "b_per_nm": 45.0,
+     "c": 1.0,
+     "order": 4
+    }
+   ]
+  },
+  "lj_species_scale": [
+   {
+    "molecule_types": [
+     "EC",
+     "PF6"
+    ],
+    "epsilon_scale": 0.3669
+   },
+   {
+    "molecule_types": [
+     "EC",
+     "EC"
+    ],
+    "epsilon_scale": 0.4518
+   }
+  ]
+ },
+ "provenance": {
+  "created_by": "bridge/tests/data/make_drude_fixture.py (test data, not a model)",
+  "created_utc": "2026-12-11T00:00:00Z",
+  "sources": [
+   {
+    "what": "charges q', polarizabilities, K_LJ (SI Tables 7-10), LJ (SI Fig. 2), K_D, Drude mass, Thole and Tang-Toennies constants (SI Note 2)",
+    "citation": "C. Wang, Q. Wu, npj Comput. Mater. 12, 248 (2026)",
+    "doi": "10.1038/s41524-026-02118-6"
+   },
+   {
+    "what": "bonded terms, masses and start geometry",
+    "citation": "UnitcellMD M1 package (study 2026-11-28_box-size-1M-nvt1x): OPLS-AA (gromacs-top:ec-oplsaa-explicit.itp, library:opls-aa-carbonates)"
+   }
+  ]
+ }
+}
