@@ -272,8 +272,6 @@ def check_drude_run(plan: Plan, top: Topology) -> None:
         raise ConfigError("E_UNSUPPORTED  Drude particles run with velocity-verlet")
     if top.constraints:
         raise ConfigError("E_UNSUPPORTED  Drude particles together with constraints")
-    if (plan.thermo or {}).get("pressure_tensor"):
-        raise ConfigError("E_UNSUPPORTED  [output.thermo] pressure_tensor with Drude particles")
 
 
 DRUDE_NO_REFERENCE = (
