@@ -49,13 +49,15 @@ defines every term and the exclusions. In short:
 - **Always checked against the CPU engine:** start a Drude run with `ucmd run`, which writes the
   reference single point with the Drude particles in it (extended order). Without one the bridge
   refuses the run; nothing in `run.toml` can switch that off.
+- **NPT and the pressure tensor (POL-D3p):** `[barostat]` runs as OpenMM's MonteCarloBarostat,
+  which moves each molecule rigidly; every Drude particle is in its core's molecule (checked at
+  start), so the barostat never changes a core–Drude vector. `pressure_tensor` gives the atomic
+  tensor of all particles (units.md §4); in its probe system the Thole/damping kernel and PME's
+  real-space Coulomb end at zero at their cutoffs, and the LJ tail carries K_LJ.
 - **Refused:** `max_distance_nm` (OpenMM does not count wall events; its silent default wall is
   switched off), Langevin and CSVR, constraints, a Thole cutoff beyond `cutoff_nm`.
-- **Pressure:** `pressure_tensor` runs over all particles, cores and Drude particles alike
-  (units.md §4); the LJ tail virial follows the engine's classes with `lj_species_scale`. NPT
-  uses `MonteCarloBarostat` on molecules; a core and its Drude particle stay in one molecule.
 
-Evidence: `validation/pol-d3-drude/REPORT.md`.
+Evidence: `validation/pol-d3-drude/REPORT.md`, `validation/pol-d3p-npt/REPORT.md`.
 
 ## Repairing trajectories written before the identity fix
 
