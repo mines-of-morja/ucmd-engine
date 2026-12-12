@@ -222,8 +222,34 @@ def tail_virial_v(top: Topology, s: NonbondedSettings) -> float:
     with g(r_c) = 1. Types with the same σ and ε are merged; the sum does not change."""
     if not (s.dispersion_correction and s.cutoff_nm):
         return 0.0
-    if top.drude is not None or top.species_scale is not None:
-        raise ModelError("the virial-route LJ tail with Drude sites or K_LJ is not implemented")
+    if top.species_scale is not None:
+        # K_LJ: a class is an LJ type in a molecule type, as in the engine (nonbonded.rs,
+        # lj_classes); Drude particles have no LJ and add nothing
+        sc = top.species_scale
+        base = (
+            [int(t) for t in top.pairs.type_index]
+            if top.pairs is not None
+            else list(zip(top.sigma_nm.tolist(), top.epsilon_kjmol.tolist(), strict=True))
+        )
+        reps: dict[tuple, int] = {}
+        counts_by_class: dict[tuple, float] = {}
+        for i, (b, g) in enumerate(zip(base, sc.group.tolist(), strict=True)):
+            reps.setdefault((b, g), i)
+            counts_by_class[(b, g)] = counts_by_class.get((b, g), 0.0) + 1.0
+        w = 0.0
+        for ka, ia in reps.items():
+            for kb, ib in reps.items():
+                sig, eps = _mix(top, ia, ib)
+                eps *= float(sc.k[ka[1], kb[1]])
+                x3 = (sig / s.cutoff_nm) ** 3
+                w += (
+                    counts_by_class[ka]
+                    * counts_by_class[kb]
+                    * eps
+                    * sig**3
+                    * (2.0 * x3**3 / 3.0 - x3)
+                )
+        return float(16.0 * math.pi / 3.0 * w)
     if top.pairs is not None:
         index = np.asarray(top.pairs.type_index)
         types = sorted(set(index.tolist()))
