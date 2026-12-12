@@ -203,7 +203,11 @@ class TensorDiagnostics:
 
     def __init__(self, path: Path, top, append: bool) -> None:
         links = [(i, j) for i, j, *_ in top.bonds] + [(i, j) for i, j, _ in top.constraints]
-        self.groups = bonded_groups(top.n_atoms, links)
+        n = top.n_atoms
+        if top.drude is not None:  # units.md §4: a Drude particle is in its atom's group
+            links += [(int(i), n + k) for k, i in enumerate(top.drude.atom)]
+            n += len(top.drude.atom)
+        self.groups = bonded_groups(n, links)
         self.fh = path.open("a" if append else "w")
         if not append:
             names = [f"pmol_{a}{b}_bar" for a, b in self._labels()]

@@ -25,6 +25,11 @@
   under six affine strains in a third context that never steps (pressure.py, TensorProbe), and
   `pressure_bar` is its trace / 3 there, as the spec requires. The molecular pressure then goes
   only to `pressure_molecular_bar`. Systems with constraints are refused (E_UNSUPPORTED).
+- **Drude particles and pressure (POL-D3p):** NPT with Drude particles uses the same
+  MonteCarloBarostat, which moves each molecule rigidly; a Drude particle belongs to its core's
+  molecule, so the barostat never changes a core–Drude vector (the spec leaves this open). The
+  pressure tensor runs over all particles, cores and Drude particles (units.md §4), with the
+  Thole/Tang–Toennies kernel shifted at its cutoff in the probe and the LJ tail with K_LJ.
 - **Drude particles (spec 0.2.0, POL-D3):** the model of `drude.py` with OpenMM's
   DrudeNoseHooverIntegrator (dual Nosé–Hoover, run.toml `[drude]`), or velocity Verlet without a
   thermostat. The hard wall is off: OpenMM reflects Drude particles without reporting it, and the
@@ -64,6 +69,7 @@ from .drude import (
     drude_temperature,
     kinetic_parts,
     relax_drudes,
+    split_drude_pairs,
     start_positions,
     start_velocities,
 )
@@ -272,9 +278,16 @@ def check_drude_run(plan: Plan, top: Topology) -> None:
         raise ConfigError("E_UNSUPPORTED  Drude particles run with velocity-verlet")
     if top.constraints:
         raise ConfigError("E_UNSUPPORTED  Drude particles together with constraints")
-    if (plan.thermo or {}).get("pressure_tensor"):
-        raise ConfigError("E_UNSUPPORTED  [output.thermo] pressure_tensor with Drude particles")
 
+
+# POL-D3p: how the barostat treats core–Drude pairs (spec 0.2.0 does not say; ADR 0026 "Not
+# covered"). OpenMM's MonteCarloBarostat moves every molecule rigidly with its centre; OpenMM's
+# molecules include the DrudeForce pairs, so each Drude particle moves with its core and the
+# core–Drude vector is not scaled (checked at start, drude.split_drude_pairs).
+DRUDE_BAROSTAT = (
+    ", molecules scaled as rigid bodies about their centres; every Drude particle is in its "
+    "core's molecule, so core–Drude vectors are not scaled"
+)
 
 DRUDE_NO_REFERENCE = (
     "conformance: this package has Drude particles, and the reference single point does not "
@@ -482,6 +495,13 @@ def run(args: argparse.Namespace) -> int:
         if args.device is not None:
             properties["DeviceIndex"] = args.device
     context = mm.Context(system, integrator, platform, properties)
+    if top.drude is not None and periodic:  # the barostat and molecular pressure need pairs
+        split = split_drude_pairs(top, context.getMolecules())
+        if split:
+            raise ModelError(
+                f"OpenMM puts {len(split)} Drude particles in another molecule than their cores "
+                f"(first core {split[0]}): its barostat would scale core–Drude distances"
+            )
     probe = PressureProbe(system, barostat, platform, properties) if barostat is not None else None
     tensor_probe = None
     diagnostics = None
@@ -571,7 +591,9 @@ def run(args: argparse.Namespace) -> int:
             "precision": args.precision,
             "device": device.strip(),
             "electrostatics": json.dumps(electrostatics),
-            "barostat": "MonteCarloBarostat" if plan.barostat else "none",
+            "barostat": ("MonteCarloBarostat" + (DRUDE_BAROSTAT if top.drude is not None else ""))
+            if plan.barostat
+            else "none",
             "pressure": "molecular, MonteCarloBarostat.computeCurrentPressure in a second context "
             "that never steps (pressure.py)",
             **(
