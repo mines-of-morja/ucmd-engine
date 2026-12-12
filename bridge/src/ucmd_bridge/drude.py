@@ -119,9 +119,16 @@ def particle_parameters(top: Topology) -> np.ndarray:
     return out
 
 
-def drude_forces(top: Topology, parts, cutoff_nm: float | None) -> list[mm.Force]:
+def drude_forces(
+    top: Topology, parts, cutoff_nm: float | None, shifted: bool = False
+) -> list[mm.Force]:
     """DrudeForce, the Thole/TT pair kernel and its excluded-pair complement (module docstring).
-    `cutoff_nm` is the provider cutoff of a periodic package (None without periodicity)."""
+    `cutoff_nm` is the provider cutoff of a periodic package (None without periodicity).
+
+    `shifted` (the pressure-tensor probe, model.build_system(for_virial=True)): the pair kernel's
+    energy minus its value at thole_cutoff_nm, so that it is continuous where it ends. The forces
+    are the same; the strain derivative of the energy is then the virial of the forces, without
+    the jumps of pairs that cross thole_cutoff_nm (as for the LJ cutoff, POL-D3p)."""
     d = top.drude
     assert d is not None
     periodic = top.cell_nm is not None
@@ -135,11 +142,22 @@ def drude_forces(top: Topology, parts, cutoff_nm: float | None) -> list[mm.Force
         springs.addParticle(top.n_atoms + k, int(i), -1, -1, -1, float(d.charge_e[k]), alpha, 1, 1)
     springs.setUsesPeriodicBoundaryConditions(periodic)
 
-    thole = "qd1*qd2*(-(1 + 0.5*s*r)*exp(-s*r))"
-    damping = f"t*(qp1*qd2 + qd1*qp2)*(-ctt*exp(-br)*({tt_polynomial(d.tt_order)}))" if tt else "0"
+    def kernel(r: str, br: str) -> str:  # Thole and TT of one pair at the distance r
+        thole = f"qd1*qd2*(-(1 + 0.5*s*{r})*exp(-s*{r}))"
+        damping = (
+            f"t*(qp1*qd2 + qd1*qp2)*(-ctt*exp(-{br})*({tt_polynomial(d.tt_order, br)}))"
+            if tt
+            else "0"
+        )
+        return f"({thole} + {damping})"
+
+    if shifted:  # u(r) − u(rt), zero beyond rt
+        energy = f"step(rt - r)*(ke/r*{kernel('r', 'br')} - ke/rt*{kernel('rt', 'brt')})"
+        energy += "; brt = btt*rt"
+    else:
+        energy = f"ke/r*step(rt - r)*{kernel('r', 'br')}"
     pair = mm.CustomNonbondedForce(
-        f"ke/r*step(rt - r)*({thole} + {damping}); s = 0.5*(a1 + a2)/(ap1*ap2); "
-        "t = dmp1 + dmp2 - dmp1*dmp2; br = btt*r"
+        f"{energy}; s = 0.5*(a1 + a2)/(ap1*ap2); t = dmp1 + dmp2 - dmp1*dmp2; br = btt*r"
     )
     pair.addGlobalParameter("rt", d.thole_cutoff_nm)
     pair.addGlobalParameter("ke", COULOMB_KJMOL_NM_E2)
@@ -190,6 +208,23 @@ def drude_forces(top: Topology, parts, cutoff_nm: float | None) -> list[mm.Force
                 special.addBond(a, b, [qq, tq, s, w])
     special.setUsesPeriodicBoundaryConditions(periodic)
     return [springs, pair, special]
+
+
+def split_drude_pairs(top: Topology, molecules) -> list[int]:
+    """The cores whose Drude particle is not in their OpenMM molecule (`Context.getMolecules()`);
+    empty for a sound model.
+
+    OpenMM's MonteCarloBarostat scales the molecule centres and moves each molecule rigidly, and
+    its computeCurrentPressure differentiates under that scaling. OpenMM forms molecules from the
+    forces' bonded pairs, DrudeForce's included, so a core and its Drude particle share one: the
+    barostat never stretches a core–Drude spring, and the molecular pressure counts the Drude
+    particle in its atom's group (units.md §4). The bridge refuses a run if this is not empty."""
+    d = top.drude
+    assert d is not None
+    of = np.empty(top.n_atoms + len(d.atom), dtype=np.int64)
+    for m, members in enumerate(molecules):
+        of[list(members)] = m
+    return [int(i) for k, i in enumerate(d.atom) if of[int(i)] != of[top.n_atoms + k]]
 
 
 def start_positions(top: Topology, positions_nm: np.ndarray) -> np.ndarray:

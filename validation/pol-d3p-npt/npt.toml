@@ -1,0 +1,60 @@
+# POL-D3p GPU check: NPT of the 7036-atom R0 box (OPLS&Pol as published, builder source opls-pol; positions and cell
+# of M1's V-2 1x start, package r0_m1start of the umbrella study 2026-12-12_pol-chain-smoke). Thermostat values of
+# OPLS&Pol (SI Note 11, as spec/run-config.md §2 quotes them) and the M1 control's nonbonded settings, as that study.
+# The barostat runs as OpenMM's MonteCarloBarostat (tau_ps and compressibility_per_bar are not used by the bridge).
+spec_version = "0.2.0"
+system = "system.ucsys"
+
+[run]
+integrator = "velocity-verlet"
+timestep_fs = 1.0
+steps = 50000
+seed = 20261212
+
+[velocities]
+generate = "maxwell-boltzmann"
+temperature_K = 293.15
+
+[momentum]
+remove_com_every = 100
+
+[thermostat]
+kind = "nose-hoover-chain"
+temperature_K = 293.15
+tau_ps = 0.2
+chain_length = 3
+
+[drude]
+temperature_K = 1.0
+tau_ps = 0.05
+
+[barostat]
+kind = "c-rescale"
+pressure_bar = 1.0
+tau_ps = 1.0
+compressibility_per_bar = 4.5e-5
+every = 10
+
+[[providers]]
+kind = "force-field"
+cutoff_nm = 1.4
+coulomb = "pme"
+ewald_tolerance = 1e-5
+dispersion_correction = true
+
+[output]
+directory = "out"
+
+[output.thermo]
+file = "thermo.tsv"
+every = 100
+pressure_tensor = true
+pressure_molecular = true
+
+[output.trajectory]
+file = "trajectory.h5"
+every = 5000
+
+[output.checkpoint]
+file = "checkpoint.ucchk"
+every = 10000

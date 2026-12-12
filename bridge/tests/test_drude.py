@@ -674,7 +674,6 @@ def test_a_drude_run_is_checked_against_an_extended_reference(
         (NVT, "", "no [thermostat]"),
         ('kind = "nose-hoover-chain"', 'kind = "csvr"', "CSVR"),
         ('spec_version = "0.2.0"', 'spec_version = "0.1.0"', "needs spec_version 0.2"),
-        ("every = 10\n", "every = 10\npressure_tensor = true\n", "pressure_tensor"),
     ],
 )  # fmt: skip
 def test_drude_runs_the_backend_does_not_support_are_refused(

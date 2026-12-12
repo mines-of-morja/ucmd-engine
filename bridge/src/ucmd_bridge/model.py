@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 import openmm as mm
 
+from .constants import COULOMB_KJMOL_NM_E2
 from .drude import (
     drude_description,
     drude_forces,
@@ -219,11 +220,14 @@ def tail_virial_v(top: Topology, s: NonbondedSettings) -> float:
 
     Not the strain derivative of the tail energy E_tail = (8π/3V) Σ N_a N_b ε σ³ (x⁹/3 − x³):
     the two differ by (8π/3V) Σ N_a N_b ε σ³ (x⁹ − x³), the impulsive term of the truncation
-    with g(r_c) = 1. Types with the same σ and ε are merged; the sum does not change."""
+    with g(r_c) = 1. Types with the same σ and ε are merged; the sum does not change.
+
+    Spec 0.2: the sum runs over the atoms (Drude particles have no LJ), and with K_LJ over the
+    classes (type, species row) with ε_ab,eff = K ε_ab, as the engine's LJ classes (POL-D3p)."""
     if not (s.dispersion_correction and s.cutoff_nm):
         return 0.0
-    if top.drude is not None or top.species_scale is not None:
-        raise ModelError("the virial-route LJ tail with Drude sites or K_LJ is not implemented")
+    if top.species_scale is not None:
+        return _tail_virial_v_scaled(top, s.cutoff_nm)
     if top.pairs is not None:
         index = np.asarray(top.pairs.type_index)
         types = sorted(set(index.tolist()))
@@ -246,6 +250,54 @@ def tail_virial_v(top: Topology, s: NonbondedSettings) -> float:
     return float(16.0 * math.pi / 3.0 * w.sum())
 
 
+def _tail_virial_v_scaled(top: Topology, cutoff_nm: float) -> float:
+    """`tail_virial_v` with K_LJ: classes are (atom type or (σ, ε), species row) of the atoms."""
+    scale = top.species_scale
+    assert scale is not None
+    if top.pairs is not None:
+        base: list[tuple] = [(int(t),) for t in top.pairs.type_index]
+    else:
+        base = list(zip(top.sigma_nm.tolist(), top.epsilon_kjmol.tolist(), strict=True))
+    keys = [(*b, int(g)) for b, g in zip(base, scale.group.tolist(), strict=True)]
+    uniq = sorted(set(keys))
+    first = {k: keys.index(k) for k in uniq}  # an atom of each class
+    counts = np.array([keys.count(k) for k in uniq], dtype=float)
+    n = len(uniq)
+    sig = np.zeros((n, n))
+    eps = np.zeros((n, n))
+    for a, ka in enumerate(uniq):
+        for b, kb in enumerate(uniq):
+            i, j = first[ka], first[kb]
+            sig[a, b], e = _mix(top, i, j)
+            eps[a, b] = e * float(scale.k[scale.group[i], scale.group[j]])
+    x3 = (sig / cutoff_nm) ** 3
+    w = np.outer(counts, counts) * eps * sig**3 * (2.0 * x3**3 / 3.0 - x3)
+    return float(16.0 * math.pi / 3.0 * w.sum())
+
+
+def _real_space_shift(top: Topology, parts, charges, alpha: float, cutoff_nm: float):
+    """−k_e q_i q_j erfc(α r_c)/r_c for every pair that PME's real space counts (r < r_c), a
+    constant per pair: the real-space Coulomb energy of the probe system then ends at zero, as
+    the LJ and Thole energies do, and its strain derivative is the virial of the forces.
+
+    Why only with Drude particles (POL-D3p): the cores and Drude particles carry up to ±2.7 e, so
+    a pair crossing r_c under the ±10⁻³ strains changes the energy by up to ~2·10⁻³ kJ/mol and W
+    by ~1 kJ/mol; on the fixture the unshifted yy component missed the engine's analytic virial
+    by 0.10 bar. Plain packages keep the probe they had (unchanged results; the same, smaller
+    effect remains there)."""
+    shift = mm.CustomNonbondedForce("-c*q1*q2")
+    shift.addGlobalParameter("c", COULOMB_KJMOL_NM_E2 * math.erfc(alpha * cutoff_nm) / cutoff_nm)
+    shift.addPerParticleParameter("q")
+    for q in charges:
+        shift.addParticle([float(q)])
+    for a, b in excluded_particle_pairs(top, parts):
+        shift.addExclusion(a, b)
+    shift.setNonbondedMethod(mm.CustomNonbondedForce.CutoffPeriodic)
+    shift.setCutoffDistance(cutoff_nm)
+    shift.setUseLongRangeCorrection(False)
+    return shift
+
+
 def build_system(
     top: Topology, s: NonbondedSettings, for_virial: bool = False
 ) -> tuple[mm.System, dict]:
@@ -255,7 +307,9 @@ def build_system(
     but a truncated LJ energy shifted by −u_ab(r_c) inside the cutoff, so that the energy is
     continuous at r_c and its strain derivative is the virial of the forces (a truncated energy
     jumps where a pair crosses r_c, and its finite differences pick up those jumps), and no tail
-    correction (the probe adds the engine's virial-route tail, `tail_virial_v`)."""
+    correction (the probe adds the engine's virial-route tail, `tail_virial_v`). With Drude
+    particles the Thole/Tang–Toennies pair kernel is shifted at thole_cutoff_nm in the same way
+    (drude.drude_forces)."""
     periodic = top.cell_nm is not None
     if periodic and s.cutoff_nm is None:
         raise ModelError("a periodic package needs cutoff_nm")
@@ -339,6 +393,8 @@ def build_system(
         lj.setCutoffDistance(s.cutoff_nm)
         lj.addGlobalParameter("rc", s.cutoff_nm)
         info = {"coulomb": "pme", "alpha_per_nm": alpha, "pme_grid": [nx, ny, nz]}
+        if for_virial and top.drude is not None:
+            system.addForce(_real_space_shift(top, parts, charges, alpha, s.cutoff_nm))
     else:
         coulomb.setNonbondedMethod(mm.NonbondedForce.NoCutoff)
         lj.setNonbondedMethod(mm.CustomNonbondedForce.NoCutoff)
@@ -357,7 +413,7 @@ def build_system(
     for force in (bonds, angles, dihedrals, rb, impropers, harmonic, coulomb, lj, lj14):
         system.addForce(force)
     if top.drude is not None:
-        for force in drude_forces(top, parts, s.cutoff_nm if periodic else None):
+        for force in drude_forces(top, parts, s.cutoff_nm if periodic else None, for_virial):
             system.addForce(force)
         info["drude"] = drude_description(top)
     return system, info
