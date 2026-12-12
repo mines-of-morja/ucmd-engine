@@ -139,7 +139,10 @@ def test_packages_without_drude_particles_are_unchanged(tmp_path: Path, case: st
     assert tail_virial_v(top, SETTINGS) == want["tail"]
     probe = probe_of(top, SETTINGS)
     got = probe.tensor(top.positions_nm, top.velocities_nm_ps, cell)
-    np.testing.assert_allclose(got, want["tensor"], rtol=1e-12, atol=0)
+    # The XML above is the identity of the model; the tensor values carry the rounding of the
+    # machine's FFT and sums, divided by the strain 10⁻³: the CI runner differed from the
+    # workstation by 1.9·10⁻¹² relative (charged case, same OpenMM 8.6.1, 2026-12-12).
+    np.testing.assert_allclose(got, want["tensor"], rtol=1e-10, atol=0)
 
 
 def test_the_drude_model_system_is_unchanged() -> None:
