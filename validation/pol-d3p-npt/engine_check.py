@@ -81,7 +81,8 @@ def main() -> None:
         "seconds": {"engine": t1 - t0, "bridge_reference": t2 - t1},
     }
     print(f"W/V of the engine (bar):\n{np.round(w_engine * to_bar, 3)}")
-    print(f"bridge Reference − engine: max {out['reference_minus_engine_max_bar']:.4f} bar")
+    out["reference_minus_engine_bar"] = ((w_ref - w_engine) * to_bar).tolist()
+    print(f"bridge Reference − engine (bar):\n{np.round((w_ref - w_engine) * to_bar, 4)}")
     if len(sys.argv) > 5:
         gpu = json.loads(Path(sys.argv[4]).read_text())["configs"][int(sys.argv[5])]
         for precision in ("double", "mixed"):
