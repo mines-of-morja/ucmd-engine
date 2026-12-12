@@ -27,9 +27,10 @@ from ucmd_bridge.drude import (
     start_velocities,
 )
 from ucmd_bridge.integrators import velocity_verlet
-from ucmd_bridge.model import NonbondedSettings, build_system
+from ucmd_bridge.model import NonbondedSettings, build_system, tail_virial_v
 from ucmd_bridge.openmm_backend import FORCE_TOLERANCE, main
 from ucmd_bridge.package import Topology, load
+from ucmd_bridge.pressure import PressureProbe, TensorProbe, bonded_groups
 
 DATA = Path(__file__).parent / "data"
 FIXTURE = DATA / "drude-ec2-lipf6.ucsys"  # Li+, PF6-, EC, EC: 28 atoms, 20 Drude particles
@@ -633,6 +634,97 @@ def test_nve_with_drude_particles_runs(tmp_path: Path) -> None:
     e, k = (rows[:, names.index(x)] for x in ("conserved_energy_kjmol", "kinetic_kjmol"))
     assert np.ptp(e) < 0.02 * np.ptp(k)
     assert np.allclose(e, rows[:, names.index("total_kjmol")])
+
+
+# -- POL-D3p: pressure tensor and NPT --------------------------------------------------------------
+
+SHIFTED = NonbondedSettings(
+    cutoff_nm=1.4, lj_cutoff_mode="potential-shift", coulomb="pme"
+)  # continuous LJ, no tail: the two pressure routes then differ by rounding only
+
+
+def test_the_virial_tail_carries_the_species_scale(tmp_path: Path) -> None:
+    """V*W_tail of the engine, with K_LJ: a literal sum over ordered atom pairs of epsilon*K."""
+    names = ["Li", "PF6", "EC", "EC"]
+    scale = {frozenset(("EC",)): 0.4518, frozenset(("EC", "PF6")): 0.3669}
+    top = load(package(tmp_path, periodic=True))
+    assert top.species_scale is not None and top.drude is not None
+    rc, total = 1.4, 0.0
+    for i in range(top.n_atoms):
+        for j in range(top.n_atoms):
+            sigma = math.sqrt(top.sigma_nm[i] * top.sigma_nm[j])
+            epsilon = math.sqrt(top.epsilon_kjmol[i] * top.epsilon_kjmol[j])
+            epsilon *= scale.get(
+                frozenset((names[top.molecule_index[i]], names[top.molecule_index[j]])), 1.0
+            )
+            x3 = (sigma / rc) ** 3
+            total += epsilon * sigma**3 * (2 * x3**3 / 3 - x3)
+    assert tail_virial_v(top, PERIODIC) == pytest.approx(16 * math.pi / 3 * total, rel=1e-12)
+    assert tail_virial_v(top, CLUSTER) == 0.0
+
+
+def drude_state(top: Topology, seed: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """Displaced positions of every particle and Maxwell velocities at 300 K (cores and Drude)."""
+    system, _ = build_system(top, SHIFTED)
+    m = masses_of(system)
+    rng = np.random.default_rng(seed)
+    v = rng.normal(size=(len(m), 3)) * np.sqrt(2.494 / m)[:, None]
+    return displaced(top), v
+
+
+def test_the_atomic_tensor_of_a_drude_package_equals_the_molecular_pressure(
+    tmp_path: Path,
+) -> None:
+    """units.md §4: p_mol is the atomic tensor with the molecule centres as kinetic part, and the
+    MonteCarloBarostat's estimate is conjugate to the scaling of the same molecule centres. A
+    Drude particle is in the group of its atom (and OpenMM's molecule)."""
+    top = load(package(tmp_path, periodic=True))
+    x, v = drude_state(top)
+    box = [mm.Vec3(*row) for row in top.cell_nm]
+    system, _ = build_system(top, SHIFTED)
+    barostat = mm.MonteCarloBarostat(1.0, 300.0, 0)
+    system.addForce(barostat)
+    platform = mm.Platform.getPlatformByName("Reference")
+    p_mol = PressureProbe(system, barostat, platform, {})(x, v, box)
+    probe_system, _ = build_system(top, SHIFTED, for_virial=True)
+    tensor = TensorProbe(probe_system, platform, {}, tail_virial_v(top, SHIFTED))
+    links = [(i, j) for i, j, *_ in top.bonds]
+    groups = bonded_groups(top.n_atoms, links)
+    groups = np.concatenate([groups, groups[top.drude.atom]])
+    p, extra = tensor.with_diagnostics(x, v, top.cell_nm, groups)
+    assert np.trace(extra["molecular_sym"]) / 3.0 == pytest.approx(p_mol, rel=2e-3, abs=2.0)
+    assert np.allclose(p, p.T, rtol=1e-6, atol=1e-6 * np.abs(p).max())
+    assert abs(np.trace(p) / 3.0 - p_mol) > 1e-6  # the atomic and molecular readings differ
+
+
+def test_a_drude_run_writes_the_pressure_tensor(tmp_path: Path) -> None:
+    text = RUN.format(steps=10).replace("every = 10\n", "every = 5\npressure_tensor = true\n", 1)
+    setup_run(tmp_path, text)
+    assert checked_run(tmp_path, platform="Reference") == 0
+    names, rows = thermo(tmp_path)
+    cols = [names.index(f"pressure_{c}_bar") for c in ("xx", "yy", "zz")]
+    assert np.isfinite(rows[:, cols]).all()
+    trace = rows[:, cols].sum(1) / 3.0
+    np.testing.assert_allclose(rows[:, names.index("pressure_bar")], trace, rtol=1e-9)
+
+
+def test_an_npt_run_with_drude_particles_keeps_core_and_drude_together(tmp_path: Path) -> None:
+    text = (
+        RUN.format(steps=10)
+        .replace(
+            "[momentum]",
+            '[barostat]\nkind = "c-rescale"\npressure_bar = 1000.0\ntau_ps = 1.0\nevery = 2\n'
+            "\n[momentum]",
+        )
+        .replace("every = 10\n", "every = 2\n", 1)
+    )
+    setup_run(tmp_path, text)
+    assert checked_run(tmp_path, platform="Reference") == 0
+    names, rows = thermo(tmp_path)
+    volume = rows[:, names.index("volume_nm3")]
+    assert np.ptp(volume) > 0.0 and np.isfinite(volume).all()  # pressure_bar is NaN: no probe
+    assert rows[:, names.index("drude_max_distance_nm")].max() < 0.03
+    assert rows[:, names.index("drude_temperature_K")].max() < 5.0
 
 
 # -- refusals --------------------------------------------------------------------------------------
