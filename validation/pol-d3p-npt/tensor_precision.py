@@ -42,7 +42,9 @@ def main() -> None:
     rng = np.random.default_rng(20261212)
     configs = []
     for k in range(3):
-        atoms = top.positions_nm + (0.0 if k == 0 else rng.normal(scale=0.01, size=(top.n_atoms, 3)))
+        atoms = top.positions_nm + (
+            0.0 if k == 0 else rng.normal(scale=0.01, size=(top.n_atoms, 3))
+        )
         x = relax_drudes(model, top, start_positions(top, atoms), "CPU", cell)
         np.save(out / f"x{k}.npy", x)
         configs.append(x)
