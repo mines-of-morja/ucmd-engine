@@ -65,6 +65,7 @@ from .constants import BAR_PER_KJMOL_NM3, BOLTZMANN_KJMOL_K
 from .drude import (
     atom_forces,
     atom_velocities,
+    barostat_scales_particles,
     core_drude_distances,
     drude_temperature,
     kinetic_parts,
@@ -501,6 +502,11 @@ def run(args: argparse.Namespace) -> int:
             raise ModelError(
                 f"OpenMM puts {len(split)} Drude particles in another molecule than their cores "
                 f"(first core {split[0]}): its barostat would scale core–Drude distances"
+            )
+        if barostat is not None and barostat_scales_particles(barostat):
+            raise ModelError(
+                "the MonteCarloBarostat scales every particle (scaleMoleculesAsRigid is false): "
+                "it would scale core–Drude distances"
             )
     probe = PressureProbe(system, barostat, platform, properties) if barostat is not None else None
     tensor_probe = None
