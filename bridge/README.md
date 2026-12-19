@@ -54,6 +54,26 @@ defines every term and the exclusions. In short:
   start), so the barostat never changes a core–Drude vector. `pressure_tensor` gives the atomic
   tensor of all particles (units.md §4); in its probe system the Thole/damping kernel and PME's
   real-space Coulomb end at zero at their cutoffs, and the LJ tail carries K_LJ.
+  - **Rule:** a barostat never changes a core–Drude vector (spec 0.2.1, units.md §4;
+    umbrella ADR 0028, decided 2026-12-19). Since OpenMM 8.6 the barostat
+    could also scale every particle on its own (`scaleMoleculesAsRigid = false`); the bridge
+    refuses that for Drude packages, because its acceptance would count the 1 K Drude
+    coordinates at the atoms' temperature (a polarizable ideal gas comes out at twice its
+    volume; umbrella `docs/research/barostat-drude`).
+  - **Backend deviation, molecular pressure** (`pressure_molecular_bar`, and the pressure that
+    drives the barostat): OpenMM's `computeCurrentPressure` takes −dU/dV under a scaling of the
+    molecules' *geometric centres* (unweighted mean of the particle positions,
+    `ReferenceMonteCarloBarostat.cpp`), with the kinetic part of the centres of mass. units.md §4
+    defines W_mol about the *centres of mass*. The two differ in each state by
+    Σ_G (C_G − R_G)·F_G/(3V) (C_G centroid, R_G centre of mass, F_G total force on the molecule)
+    and have the same mean (both scalings sample the same ensemble). In a Drude package the
+    0.4 amu Drude particle weighs in the centroid like a heavy atom. Use single values only for
+    monitoring; compare means. OpenMM's own docstring says "center of mass"; the code uses the
+    centroid.
+  - **Precision of the tensor:** HIP mixed precision is 5–14 bar off the engine's analytic virial
+    in single configurations, HIP double ≤ 0.24 bar (`validation/pol-d3p-npt/REPORT.md` §3).
+    Production tensors of Drude packages therefore run in double, as all Drude production does
+    (umbrella `docs/design/polarizability.md`, #73).
 - **Refused:** `max_distance_nm` (OpenMM does not count wall events; its silent default wall is
   switched off), Langevin and CSVR, constraints, a Thole cutoff beyond `cutoff_nm`.
 

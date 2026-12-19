@@ -227,6 +227,19 @@ def split_drude_pairs(top: Topology, molecules) -> list[int]:
     return [int(i) for k, i in enumerate(d.atom) if of[int(i)] != of[top.n_atoms + k]]
 
 
+def barostat_scales_particles(barostat) -> bool:
+    """True if `barostat` scales every particle on its own instead of moving molecules rigidly.
+
+    OpenMM ≥ 8.6 has `MonteCarloBarostat.setScaleMoleculesAsRigid` (default true). Set to false,
+    it would scale every core–Drude vector, and its acceptance would count each Drude particle
+    as a degree of freedom at the barostat's temperature although the Drude thermostat holds it
+    near 1 K. For a polarizable ideal gas that doubles the volume (umbrella
+    `docs/research/barostat-drude`, issue #75). Older OpenMM has no such switch and always moves
+    molecules rigidly."""
+    get = getattr(barostat, "getScaleMoleculesAsRigid", None)
+    return get is not None and not get()
+
+
 def start_positions(top: Topology, positions_nm: np.ndarray) -> np.ndarray:
     """All particle positions from the atom positions, each Drude particle on its core."""
     return np.vstack([positions_nm, positions_nm[top.drude.atom]])

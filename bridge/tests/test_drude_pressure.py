@@ -28,6 +28,7 @@ from test_drude import FIXTURE, RUN, package, reference
 from test_pressure_tensor import CUBIC, SETTINGS, TRICLINIC, dimer_package
 
 from ucmd_bridge.drude import (
+    barostat_scales_particles,
     excluded_particle_pairs,
     particle_parameters,
     particles_of_atoms,
@@ -325,6 +326,18 @@ def test_every_drude_particle_is_in_its_cores_molecule() -> None:
     alone = [[i for i in m if i < n] for m in molecules]
     alone += [[n + k] for k in range(len(top.drude.atom))]
     assert split_drude_pairs(top, alone) == [int(i) for i in top.drude.atom]
+
+
+def test_a_barostat_that_scales_every_particle_is_caught() -> None:
+    """OpenMM ≥ 8.6 can scale every particle (scaleMoleculesAsRigid false), core–Drude vectors
+    included; the bridge refuses that barostat for Drude packages (issue #75). The default and
+    older OpenMM move molecules rigidly."""
+    barostat = mm.MonteCarloBarostat(1.0, 300.0, 10)
+    assert not barostat_scales_particles(barostat)
+    if not hasattr(barostat, "setScaleMoleculesAsRigid"):
+        pytest.skip(f"OpenMM {mm.__version__} has no scaleMoleculesAsRigid")
+    barostat.setScaleMoleculesAsRigid(False)
+    assert barostat_scales_particles(barostat)
 
 
 def barostat_moves(top, integrator, frequency: int):
