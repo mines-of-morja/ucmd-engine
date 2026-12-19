@@ -54,8 +54,8 @@ defines every term and the exclusions. In short:
   start), so the barostat never changes a core–Drude vector. `pressure_tensor` gives the atomic
   tensor of all particles (units.md §4); in its probe system the Thole/damping kernel and PME's
   real-space Coulomb end at zero at their cutoffs, and the LJ tail carries K_LJ.
-  - **Rule:** a barostat never changes a core–Drude vector (spec 0.2.1 draft, units.md §4,
-    umbrella issue #75; proposed, awaiting the author's approval). Since OpenMM 8.6 the barostat
+  - **Rule:** a barostat never changes a core–Drude vector (spec 0.2.1, units.md §4;
+    umbrella ADR 0028, decided 2026-12-19). Since OpenMM 8.6 the barostat
     could also scale every particle on its own (`scaleMoleculesAsRigid = false`); the bridge
     refuses that for Drude packages, because its acceptance would count the 1 K Drude
     coordinates at the atoms' temperature (a polarizable ideal gas comes out at twice its
