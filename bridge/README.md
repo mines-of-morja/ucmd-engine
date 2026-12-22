@@ -28,7 +28,10 @@ Then `ucmd run run.toml` works as usual, from the shell, the study driver or the
    MonteCarloBarostat (same ensemble).
 5. It writes the spec's thermo table and H5MD or XYZ trajectory, and its own checkpoint.
    `velocities = true` and `forces = true` add those series to an H5MD trajectory (full-step, in
-   canonical order); with an XYZ trajectory they are refused (`E_UNSUPPORTED`).
+   canonical order); with an XYZ trajectory they are refused (`E_UNSUPPORTED`). Any other
+   `[output]` key or table it does not write (`OUTPUT_KEYS`) is refused too, before the run
+   starts: `ucmd` checks run.toml against its own spec version, and the bridge the machine
+   profile names may be older (UnitcellMD#117).
 6. It writes positions in canonical order. On the GPU, OpenMM's output exchanged identical
    molecules (pilot of 2026-11-20); `identity.py` tracks the molecules every 250 steps and
    undoes it. An ambiguous match stops the run (see `validation/e37-identity`).
