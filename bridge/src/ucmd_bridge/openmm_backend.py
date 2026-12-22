@@ -123,6 +123,43 @@ class ConfigError(ValueError):
     """The run.toml asks for something this backend does not implement."""
 
 
+# Every output this backend writes: the tables of run.toml's [output] and their keys (spec
+# run-config.md, `directory` besides). Anything else is refused, never ignored (invariant 7):
+# `ucmd` checks run.toml against its own spec version and starts the bridge the machine profile
+# names, which may be older. UnitcellMD#117: a bridge that did not know `velocities` and
+# `forces` ran `velocities = true` to the end with exit status 0 and no velocities.
+OUTPUT_KEYS = {
+    "trajectory": ("file", "every", "velocities", "forces", "precision"),
+    "thermo": ("file", "every", "pressure_tensor", "pressure_molecular"),
+    "checkpoint": ("file", "every"),
+}
+
+
+def check_output_keys(output: dict) -> None:
+    """Refuse an [output] key or table this backend does not write (E_UNSUPPORTED)."""
+    if not isinstance(output, dict):
+        raise ConfigError("E_SCHEMA  output must be a table")
+    unknown = sorted(set(output) - set(OUTPUT_KEYS) - {"directory"})
+    if unknown:
+        raise ConfigError(
+            f"E_UNSUPPORTED  [output] {', '.join(unknown)}: the OpenMM backend (ucmd-bridge "
+            f"{__version__}) does not write this; remove it or use a backend that writes it"
+        )
+    for table, keys in OUTPUT_KEYS.items():
+        given = output.get(table)
+        if given is None:
+            continue
+        if not isinstance(given, dict):
+            raise ConfigError(f"E_SCHEMA  [output] {table} must be a table")
+        unknown = sorted(set(given) - set(keys))
+        if unknown:
+            raise ConfigError(
+                f"E_UNSUPPORTED  [output.{table}] {', '.join(unknown)}: the OpenMM backend "
+                f"(ucmd-bridge {__version__}) does not write this; remove it or use a backend "
+                "that writes it"
+            )
+
+
 @dataclass
 class Plan:
     run_toml: Path
@@ -198,6 +235,7 @@ def read_plan(run_toml: Path) -> Plan:
     if raw.get("momentum", {}).get("remove_angular"):
         raise ConfigError("remove_angular is not implemented in the OpenMM backend")
     output = raw.get("output", {})
+    check_output_keys(output)
     trajectory = output.get("trajectory") or {}
     if str(trajectory.get("file", "")).endswith(".xyz"):
         for key in ("velocities", "forces"):

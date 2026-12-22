@@ -493,6 +493,36 @@ fn a_barostat_without_a_thermostat_is_refused() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("a barostat needs a thermostat"));
 }
 
+/// UnitcellMD#117: an output the run asks for and no writer can produce stops the run before
+/// it starts. The .xyz viewer format holds positions only; velocities or forces requested with
+/// it were dropped, and the run ended with exit status 0 (invariant 7).
+#[test]
+fn an_xyz_trajectory_refuses_velocities_and_forces() {
+    let Some(spec) = spec() else { return };
+    for key in ["velocities", "forces"] {
+        let base = restart_base(&spec)
+            .replace("steps = 25000", "steps = 20")
+            .replace(
+                "file = \"trajectory.h5\"\nevery = 50",
+                &format!("file = \"t.xyz\"\nevery = 10\n{key} = true"),
+            );
+        assert!(base.contains(&format!("{key} = true")));
+        let dir = run_dir(&format!("xyz-refuses-{key}"), &spec, "argon-864", &base);
+        let out = ucmd()
+            .arg("run")
+            .arg(dir.join("run.toml"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{key}: the run did not stop");
+        assert!(
+            stderr.contains("E_UNSUPPORTED") && stderr.contains(key),
+            "{key}: {stderr}"
+        );
+        assert!(!dir.join("out/t.xyz").exists() && !dir.join("out/thermo.tsv").exists());
+    }
+}
+
 /// E2.6: Langevin BAOAB restarts bitwise: the random stream travels in the checkpoint.
 #[test]
 fn restart_with_langevin_baoab_is_bitwise_identical() {

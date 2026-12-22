@@ -520,6 +520,24 @@ def test_an_xyz_trajectory_refuses_velocities_and_forces(tmp_path: Path, key: st
     assert not (tmp_path / "out/t.xyz").exists()
 
 
+def test_an_output_this_bridge_does_not_write_stops_the_run(tmp_path: Path) -> None:
+    """UnitcellMD#117: `ucmd` checks run.toml against its own spec version and starts the bridge
+    the machine profile names, which may be older. A requested output the bridge does not write
+    must stop the run before it starts, not end it with exit status 0 and the data missing."""
+    text = ARGON.format(steps=20, thermostat="nose-hoover-chain").replace(
+        'file = "trajectory.h5"\nevery = 50', 'file = "trajectory.h5"\nevery = 10\nangular = true'
+    )
+    assert "angular = true" in text
+    setup_run(tmp_path, "argon-864", text)
+    r = subprocess.run(
+        [str(BRIDGE_EXE), "run", "run.toml", "--no-conformance", "--platform", "Reference"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.returncode == 2, r.stderr
+    assert "E_UNSUPPORTED  [output.trajectory] angular" in r.stderr, r.stderr
+    assert not (tmp_path / "out").exists()
+
+
 def test_mixed_precision_needs_a_thermostat(tmp_path: Path) -> None:
     """ADR 0012: mixed precision for thermostatted production runs only; NVE runs use double."""
     text = ARGON.format(steps=20, thermostat="nose-hoover-chain").replace(
