@@ -649,8 +649,29 @@ fn run_external_backend(
     }
 }
 
+/// An output the run asks for and no writer can produce stops the run before it starts
+/// (invariant 7). The .xyz viewer format holds positions only; velocities or forces asked for
+/// with it were dropped, and the run ended with exit status 0 (UnitcellMD#117). The OpenMM
+/// backend refuses the same request with the same message.
+fn refuse_unwritable_outputs(config: &RunConfig) -> Result<()> {
+    let Some(t) = config.output.as_ref().and_then(|o| o.trajectory.as_ref()) else {
+        return Ok(());
+    };
+    if Path::new(&t.file).extension().is_some_and(|x| x == "xyz") {
+        for (key, asked) in [("velocities", t.velocities), ("forces", t.forces)] {
+            if asked {
+                bail!(
+                    "E_UNSUPPORTED  [output.trajectory] {key}: an .xyz trajectory holds positions only; use a .h5 file"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
     let s = setup(run_toml)?;
+    refuse_unwritable_outputs(&s.config)?;
     if let Some(b) = s.machine.backend.as_ref().filter(|b| b.kind == "openmm") {
         return run_external_backend(&s, run_toml, restart, force, b);
     }
