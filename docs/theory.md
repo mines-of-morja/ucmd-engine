@@ -279,8 +279,8 @@ with the IUPAC sign convention (trans $=\pi$).
 | Form | $U(\varphi)$ | Use |
 |---|---|---|
 | periodic | $k\,[1+\cos(n\varphi-\varphi_0)]$ | proper, improper |
-| OPLS Fourier | $\tfrac12[V_1(1+\cos\varphi)+V_2(1-\cos2\varphi)+V_3(1+\cos3\varphi)+V_4(1-\cos4\varphi)]$ | proper, improper |
-| Ryckaert–Bellemans | $\sum_{n=0}^{5}C_n\cos^n\psi$, with $\psi=\varphi-\pi$ | proper, improper |
+| OPLS Fourier | $\tfrac12[V_1(1+\cos\varphi)+V_2(1-\cos2\varphi)+V_3(1+\cos3\varphi)+V_4(1-\cos4\varphi)]$ | proper |
+| Ryckaert–Bellemans | $\sum_{n=0}^{5}C_n\cos^n\psi$, with $\psi=\varphi-\pi$ | proper |
 | harmonic | $\tfrac12k\,\Delta^2$, with $\Delta=\varphi-\xi_0$ wrapped into $[-\pi,\pi)$ | improper |
 
 ### 5.5 Torsion forces
@@ -492,7 +492,7 @@ does.
 Forces are the exact gradient of this discrete energy. With the grid potential
 
 $$
-\phi(\mathbf g)=\mathrm{Re}\sum_{\mathbf n}\frac{k_e}{\pi V}\,\frac{e^{-\pi^2m^2/\alpha^2}}{m^2}\,B(\mathbf n)\,\hat Q(\mathbf n)\,e^{+2\pi\mathrm i\sum_dn_dg_d/K_d},
+\phi(\mathbf g)=\mathrm{Re}\sum_{\mathbf m\ne0}\frac{k_e}{\pi V}\,\frac{e^{-\pi^2m^2/\alpha^2}}{m^2}\,B(\mathbf n)\,\hat Q(\mathbf n)\,e^{+2\pi\mathrm i\sum_dn_dg_d/K_d},
 $$
 
 $$
