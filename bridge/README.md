@@ -14,7 +14,7 @@ ucmd-openmm = "/abs/path/to/ucmd-engine/bridge/docker/ucmd-openmm-docker.sh"
 [backend]
 kind = "openmm"
 platform = "OpenCL"      # default; "CPU" or "Reference" without a GPU
-precision = "double"     # default; "mixed" is 2.3x faster but fails ADR 0010's force tolerance
+precision = "double"     # default; "mixed" is 2.3x faster, thermostatted runs only (ADR 0012)
 ```
 
 Then `ucmd run run.toml` works as usual, from the shell, the study driver or the GUI:
@@ -22,7 +22,11 @@ Then `ucmd run run.toml` works as usual, from the shell, the study driver or the
 1. `ucmd` evaluates the reference single point with the CPU engine. It uses the start
    positions, displaced by a seeded 0.01 nm so that forces have thermal size.
 2. It hands over to `ucmd-openmm` (exec, so stop signals reach it).
-3. `ucmd-openmm` refuses to run unless energy and forces agree within 1e-6 and 1e-5 relative.
+3. `ucmd-openmm` refuses to run unless energy and forces agree within 1e-6 and 1e-5 relative
+   (ADR 0010). In mixed or single precision the force tolerance is 2e-4: the single-precision
+   forces of the 7036-atom electrolyte differ by 5.5e-5 (`validation/e37-openmm`). Mixed
+   precision is admitted instead by a statistical comparison with double (umbrella ADR 0012 §3).
+   Drude packages fail this check in mixed precision and run in double (umbrella #73).
 4. It runs with the engine's integrators as OpenMM CustomIntegrators: velocity Verlet,
    Nosé–Hoover chain, Langevin BAOAB, all with full-step velocities. C-rescale becomes
    MonteCarloBarostat (same ensemble).

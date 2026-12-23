@@ -7,7 +7,8 @@
 
 - **Model identity:** it first evaluates the configuration in `--reference` (written by `ucmd run`
   with the CPU reference backend) and refuses to run unless energy and forces agree within the
-  tolerances given there (ADR 0010: 1e-6 and 1e-5 relative).
+  tolerances given there (ADR 0010: 1e-6 and 1e-5 relative), with forces to 2e-4 in mixed or
+  single precision (ADR 0012, FORCE_TOLERANCE).
 - **The engine's integrators:** velocity Verlet, the Nosé–Hoover chain and Langevin BAOAB run as
   OpenMM CustomIntegrators with the engine's operator splittings and full-step velocities
   (`integrators.py`). OpenMM's own integrators keep half-step velocities, and their thermostat
