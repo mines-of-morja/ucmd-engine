@@ -949,8 +949,8 @@ velocity Verlet, Nosé–Hoover and BAOAB splittings are the engine's own, writt
 |---|---|---|
 | CSVR thermostat | yes | refused |
 | Barostat | C-rescale (§10) | `MonteCarloBarostat` |
-| Virial, pressure tensor | yes | none |
-| Pressure column | atomic, every output | molecular, numerical volume derivative, every `--pressure-every` steps; `nan` otherwise |
+| Virial, pressure tensor | yes | no virial; with `[output.thermo] pressure_tensor`, the atomic tensor on every thermo row, from central differences of the energy under six affine strains ([ADR 0022](https://github.com/mines-of-morja/UnitcellMD/blob/main/docs/decisions/0022-gpu-pressure-tensor.md)); refused with constraints |
+| Pressure column | atomic, every output | molecular, numerical volume derivative, every `--pressure-every` steps; `nan` otherwise. With the tensor: its trace / 3 on every thermo row, the molecular value only in `pressure_molecular_bar` |
 | Coulomb | direct, Ewald, PME order 4–6 | direct, PME order 5 |
 | `remove_angular` | yes | refused |
 | COM removal | end of step | start of step (`CMMotionRemover`) |
