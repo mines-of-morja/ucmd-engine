@@ -115,7 +115,7 @@ fn suzuki_yoshida5() -> [f64; 5] {
 /// Nosé–Hoover chains (Martyna, Tuckerman, Tobias, Klein, Mol. Phys. 87, 1117 (1996)).
 ///
 /// The chain is propagated as the O operator of PLAN.md §2.5: for half a time step before and
-/// after velocity Verlet, with fifth-order Suzuki–Yoshida weights. Thermostat masses
+/// after velocity Verlet, with five-stage, fourth-order Suzuki–Yoshida weights. Thermostat masses
 /// Q₁ = N_f k_B T τ² and Q_j = k_B T τ² (j ≥ 2), as LAMMPS's `fix nvt` with Tdamp = τ. The
 /// conserved quantity is H = K + U + Σ ½Q_j v_j² + N_f k_B T ξ₁ + k_B T Σ_{j≥2} ξ_j.
 pub struct NoseHooverChain {
