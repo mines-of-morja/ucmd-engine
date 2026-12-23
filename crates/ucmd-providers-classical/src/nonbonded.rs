@@ -158,6 +158,8 @@ pub struct Nonbonded {
     tail_virial_v: f64,
     list: NeighborList,
     pme: Option<Pme>,
+    /// The cell the automatic PME grid is chosen from; `None`: the cell of the first evaluation.
+    grid_cell: Option<Cell>,
     /// Per-chunk accumulators of the pair loop, kept between evaluations.
     chunks: Vec<PairSums>,
 }
@@ -291,8 +293,19 @@ impl Nonbonded {
             tail_energy_v: 0.0,
             tail_virial_v: 0.0,
             pme: None,
+            grid_cell: None,
             chunks: Vec::new(),
         }
+    }
+
+    /// Choose the automatic PME grid from `cell` (nm), not from the cell of the first evaluation.
+    ///
+    /// `ucmd run` passes the package's cell. Under NPT a restart starts from another cell than
+    /// the run it continues, but from the same package, so both use the same grid (invariant 8).
+    /// `None` keeps the cell of the first evaluation. An explicit `pme_grid` always wins.
+    pub fn with_grid_cell(mut self, cell: Option<Cell>) -> Self {
+        self.grid_cell = cell;
+        self
     }
 
     /// The PME grid in use, once the first evaluation has fixed it.
@@ -553,8 +566,8 @@ impl ForceProvider for Nonbonded {
         self.tail_energy_v = 8.0 * PI / 3.0 * e;
         self.tail_virial_v = 16.0 * PI / 3.0 * w;
         self.list = NeighborList::new(c.cutoff_nm.unwrap_or(0.0), c.neighbor_skin_nm);
-        // The PME grid depends on the cell, so the solver is set up at the first evaluation and
-        // then kept, as OpenMM does.
+        // The automatic PME grid depends on a cell: the grid cell if one was given, else the cell
+        // of the first evaluation. The solver is set up at the first evaluation and then kept.
         self.pme = None;
         Ok(())
     }
@@ -680,10 +693,11 @@ impl ForceProvider for Nonbonded {
             let cell = cell.ok_or_else(|| ForceError::Unsupported("Ewald needs a cell".into()))?;
             let (e, w) = if self.method == CoulombMethod::Pme {
                 if self.pme.is_none() {
+                    let reference = self.grid_cell.as_ref().unwrap_or(cell);
                     let grid = self
                         .config
                         .pme_grid
-                        .unwrap_or_else(|| grid_for(cell, alpha, self.config.ewald_tolerance));
+                        .unwrap_or_else(|| grid_for(reference, alpha, self.config.ewald_tolerance));
                     self.pme = Some(Pme::new(self.config.pme_order, grid)?);
                 }
                 let pme = self
@@ -1255,6 +1269,45 @@ mod tests {
             coarse < 1e-3 && refined < 0.1 * coarse,
             "net force {coarse:.2e} → {refined:.2e}"
         );
+    }
+
+    /// Invariant 8: the automatic grid comes from the grid cell, whatever the cell of the first
+    /// evaluation (a restart under NPT starts from a moved cell); without a grid cell from the
+    /// cell of the first evaluation; an explicit grid wins over both.
+    #[test]
+    fn the_automatic_pme_grid_comes_from_the_grid_cell() {
+        let system = system_of(vec![all_forms_molecule()], &[(0, 2)], [true; 3]);
+        let cubic = |l: f64| Cell::new([[l, 0.0, 0.0], [0.0, l, 0.0], [0.0, 0.0, l]], [true; 3]);
+        let (package, moved) = (cubic(2.4).unwrap(), cubic(2.52).unwrap());
+        let positions = positions_for(&system, 9);
+        let config = NonbondedConfig {
+            cutoff_nm: Some(0.8),
+            coulomb: Some(CoulombMethod::Pme),
+            ewald_tolerance: 1e-3,
+            ..NonbondedConfig::default()
+        };
+        let grid_at = |cell: &Cell, config: NonbondedConfig, grid_cell: Option<Cell>| {
+            let mut p = Nonbonded::new("n", config).with_grid_cell(grid_cell);
+            p.initialize(&system).unwrap();
+            let mut out = ForceResult::default();
+            p.evaluate(&positions, Some(cell), &EvalRequest::everything(), &mut out)
+                .unwrap();
+            p.pme_grid().unwrap()
+        };
+        let (from_package, from_moved) = (
+            grid_at(&package, config, None),
+            grid_at(&moved, config, None),
+        );
+        assert_ne!(
+            from_package, from_moved,
+            "the case needs two different grids"
+        );
+        assert_eq!(grid_at(&moved, config, Some(package.clone())), from_package);
+        let explicit = NonbondedConfig {
+            pme_grid: Some([24, 24, 24]),
+            ..config
+        };
+        assert_eq!(grid_at(&moved, explicit, Some(package)), [24, 24, 24]);
     }
 
     #[test]

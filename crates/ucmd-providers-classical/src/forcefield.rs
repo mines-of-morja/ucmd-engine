@@ -30,6 +30,12 @@ impl ForceField {
         }
     }
 
+    /// Choose the automatic PME grid from `cell` (nm; see [`Nonbonded::with_grid_cell`]).
+    pub fn with_grid_cell(mut self, cell: Option<Cell>) -> Self {
+        self.nonbonded = self.nonbonded.with_grid_cell(cell);
+        self
+    }
+
     /// The nonbonded part (method, α, PME grid).
     pub fn nonbonded(&self) -> &Nonbonded {
         &self.nonbonded
