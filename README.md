@@ -10,7 +10,7 @@ The plan, the shared spec and the agent rules live in the umbrella repository
 
 ## Status
 
-**E1 (minimal engine) is on `main`. E2 core is on branch `e2`, awaiting the author's review.**
+**E1 (minimal engine) and E2 core are on `main`** (umbrella gates E1 and E2 core approved).
 
 - velocity Verlet with thermostats as operators: CSVR, Nosé–Hoover chains, Langevin BAOAB;
 - periodic triclinic cells;
@@ -28,9 +28,19 @@ The plan, the shared spec and the agent rules live in the umbrella repository
   any thread count (umbrella ADR 0010);
 - validated against OpenMM:
   - argon (`validation/argon/REPORT.md`);
-  - the 1 M LiPF₆ in EC:EMC electrolyte box (`validation/m2a/REPORT.md`).
+  - the 1 M LiPF₆ in EC:EMC electrolyte box (`validation/m2a/REPORT.md`);
+- constraints (RATTLE), e.g. rigid water;
+- the C-rescale barostat (NPT, isotropic), validated for argon against OpenMM's
+  MonteCarloBarostat (`validation/npt-argon/REPORT.md`);
+- GPU runs through OpenMM (`bridge/`), checked against the CPU engine at start
+  (`validation/e37-openmm/REPORT.md`), with the pressure tensor for Green–Kubo viscosity
+  (`validation/v1-pressure-tensor/REPORT.md`);
+- Drude polarization (spec 0.2.0): energies and forces in the CPU engine (`docs/drude.md`);
+  Drude dynamics only on the GPU backend, experimental (`bridge/README.md`).
 
-Constraints, the barostat and speed work follow in the rest of E2.
+Speed work on the CPU backend (E2.8) comes later, and Drude dynamics in the CPU engine are
+planned. Anisotropic pressure coupling is not implemented. The state of every capability is in
+the umbrella repo's `docs/CAPABILITIES.md` and `docs/STATUS.md`.
 
 ## Usage
 
