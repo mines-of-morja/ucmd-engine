@@ -19,10 +19,10 @@ pub enum ErrorCode {
     Reference,
     /// A pair override repeats a pair (spec 0.1.2).
     PairOverride,
-    /// A species ε scale repeats a pair of molecule types (spec 0.2.0 proposal).
+    /// A species ε scale repeats a pair of molecule types (spec 0.2.0).
     SpeciesScale,
     /// Drude blocks and `forcefield.drude` do not match, a Drude mass is too large, or the
-    /// damping entries break a rule (spec 0.2.0 proposal).
+    /// damping entries break a rule (spec 0.2.0).
     Drude,
     /// Interaction index out of range or repeated.
     Index,

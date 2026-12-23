@@ -177,7 +177,7 @@ class Plan:
     thermo: dict | None
     trajectory: dict | None
     checkpoint: dict | None
-    drude: dict | None  # the `[drude]` table (spec 0.2.0 proposal)
+    drude: dict | None  # the `[drude]` table (spec 0.2.0)
 
     @property
     def temperature_K(self) -> float | None:

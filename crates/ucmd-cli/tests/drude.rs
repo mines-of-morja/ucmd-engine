@@ -1,6 +1,6 @@
 //! Packages with Drude particles on the command line (POL-D3e): single points, the hand-off to
 //! the OpenMM backend, and the refusals. The package is written here, in the format of the
-//! spec 0.2.0 proposal; its numbers are test numbers, not a force field.
+//! spec 0.2.0; its numbers are test numbers, not a force field.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test code
 
 use std::path::{Path, PathBuf};

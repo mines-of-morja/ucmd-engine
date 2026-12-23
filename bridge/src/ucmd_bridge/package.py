@@ -3,7 +3,7 @@
 Exclusions and 1-4 pairs follow the shortest bond path within a molecule (path length 1-2
 excluded, 3 scaled), as in the engine's force-field provider. Units are the spec's.
 
-Spec 0.2 (the 0.2.0 proposal, system-package.md §5.4-5.5): optional Drude sites per atom,
+Spec 0.2 (since 0.2.0, system-package.md §5.4-5.5): optional Drude sites per atom,
 `forcefield.drude` (Thole screening, Li⁺ Tang–Toennies damping) and `forcefield.lj_species_scale`
 (K_LJ). A package without them is read
 exactly as before. `DrudeSites` and `SpeciesScale` hold them in global indices.
@@ -75,7 +75,7 @@ def pair_table(ff: dict, atom_types: list[str]) -> PairTable | None:
 
 @dataclass(frozen=True)
 class DrudeSites:
-    """The Drude particles of a package (spec 0.2 proposal), one per drude-carrying atom.
+    """The Drude particles of a package (spec 0.2), one per drude-carrying atom.
 
     The atom keeps its permanent charge q' (`charge_e`) and its total mass (`mass_amu`) in the
     package; the model puts q' − q_DP and m − m_D on the core and q_DP and m_D on the Drude
@@ -96,7 +96,7 @@ class DrudeSites:
 
 @dataclass(frozen=True)
 class SpeciesScale:
-    """K_LJ (spec 0.2 proposal `forcefield.lj_species_scale`): the LJ ε of every pair of atoms in
+    """K_LJ (spec 0.2 `forcefield.lj_species_scale`): the LJ ε of every pair of atoms in
     molecule types A and B is multiplied by K_AB. `group[i]` is atom i's row in `k`; molecule
     types the package does not list share the last row, with K = 1 to everything."""
 
@@ -134,8 +134,8 @@ class Topology:
     molecule_type: tuple[str, ...] = ()  # per molecule, in canonical order
     pairs: PairTable | None = None  # only with pair overrides (spec 0.1.2)
     atom_type: tuple[str, ...] = ()  # per atom
-    drude: DrudeSites | None = None  # spec 0.2 proposal
-    species_scale: SpeciesScale | None = None  # spec 0.2 proposal
+    drude: DrudeSites | None = None  # spec 0.2
+    species_scale: SpeciesScale | None = None  # spec 0.2
 
     @property
     def n_atoms(self) -> int:
@@ -171,7 +171,7 @@ DAMPING_KEYS = {"form", "core_types", "b_per_nm", "c", "order"}
 
 
 def _drude_sites(doc: dict, ff: dict, atoms: list[dict], atom_types: list[str]) -> DrudeSites:
-    """`DrudeSites` of the expanded atom list; checks the provisional format strictly."""
+    """`DrudeSites` of the expanded atom list; checks the format strictly."""
     block = ff.get("drude")
     if block is None:
         raise ValueError("atoms carry drude blocks but forcefield.drude is missing")
@@ -262,7 +262,7 @@ def _species_scale(ff: dict, doc: dict, atom_mtype: list[str]) -> SpeciesScale |
 
 def load(path: Path | str) -> Topology:
     """Read a parameterized spec 0.1 package with all its bonded terms (0.1.2: pair overrides);
-    spec 0.2 (proposal): Drude sites, damping and K_LJ."""
+    spec 0.2: Drude sites, damping and K_LJ."""
     path = Path(path)
     raw = (path / "system.json").read_bytes()
     doc = json.loads(raw)

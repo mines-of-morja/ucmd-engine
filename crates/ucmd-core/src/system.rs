@@ -2,7 +2,7 @@
 //! force-field parameters (spec/system-package.md). Built once by `ucmd-io`; never changed
 //! during a run (CLAUDE.md invariant 5).
 //!
-//! **Drude particles** (spec 0.2.0 proposal, POL-D3e) are auxiliary sites, not atoms: an atom
+//! **Drude particles** (spec 0.2.0, POL-D3e) are auxiliary sites, not atoms: an atom
 //! with a [`DrudeParams`] block carries one Drude particle. Atom count, canonical atom order and
 //! every per-atom array ([`System::masses`], [`System::charges`]) stay cores-only; `charges`
 //! are the permanent charges q′ and `masses` the total atomic masses. Kernels that model the
@@ -40,7 +40,7 @@ pub struct AtomType {
     pub epsilon_kjmol: f64,
 }
 
-/// The Drude oscillator of one atom (spec 0.2.0 proposal).
+/// The Drude oscillator of one atom (spec 0.2.0).
 ///
 /// The atom keeps its permanent charge q′ (`AtomTemplate::charge_e`) and its total mass. The
 /// core carries the charge q′ − q_DP and the mass m − m_D; the Drude particle carries q_DP and
@@ -88,7 +88,7 @@ pub struct TangToennies {
     pub order: u32,
 }
 
-/// Global settings of the Drude model (`forcefield.drude`, spec 0.2.0 proposal).
+/// Global settings of the Drude model (`forcefield.drude`, spec 0.2.0).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrudeSettings {
     /// Thole screening rule.
@@ -102,7 +102,7 @@ pub struct DrudeSettings {
 }
 
 /// A scale of the LJ well depth ε for every pair of atoms of two molecule types (OPLS&Pol's
-/// pair-specific K_LJ, SI Eq. 14; `forcefield.lj_species_scale`, spec 0.2.0 proposal).
+/// pair-specific K_LJ, SI Eq. 14; `forcefield.lj_species_scale`, spec 0.2.0).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpeciesEpsilonScale {
     /// The two molecule types (indices into [`System::molecule_types`]); unordered, may be equal.
@@ -207,7 +207,7 @@ pub struct AtomTemplate {
     pub charge_e: Option<f64>,
     /// Index into [`ForceField::atom_types`], if parameterized.
     pub atom_type: Option<usize>,
-    /// The atom's Drude oscillator, if it is polarizable (spec 0.2.0 proposal).
+    /// The atom's Drude oscillator, if it is polarizable (spec 0.2.0).
     pub drude: Option<DrudeParams>,
 }
 
@@ -948,7 +948,7 @@ mod tests {
         );
     }
 
-    /// spec/units.md §5 (0.2.0 proposal): α = 1 Å³ with k = 418 400 is |q| = 1.735359 e.
+    /// spec/units.md §5 (0.2.0): α = 1 Å³ with k = 418 400 is |q| = 1.735359 e.
     #[test]
     fn polarizability_follows_from_charge_and_spring() {
         assert!((drude(-1.735359).alpha_nm3() - 1.0e-3).abs() < 1e-9);

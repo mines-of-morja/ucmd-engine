@@ -8,7 +8,7 @@ scaled 1-4 pairs without cutoff.
 PME uses the engine's α and grid (OpenMM's tolerance rules, computed here explicitly so that the
 GPU platform cannot choose a different grid).
 
-Spec 0.2 (proposal): Drude particles, Thole screening of all Drude pairs, Tang–Toennies damping
+Spec 0.2: Drude particles, Thole screening of all Drude pairs, Tang–Toennies damping
 of the Li⁺ core and K_LJ; see `drude.py`. Without them the System is the one built before.
 """
 

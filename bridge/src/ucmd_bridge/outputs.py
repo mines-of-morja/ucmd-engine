@@ -59,7 +59,7 @@ class ThermoWriter:
             self.columns += TENSOR_COLUMNS
         if pressure_molecular:  # spec 0.1.3; after the tensor
             self.columns += ("pressure_molecular_bar",)
-        if drude:  # spec 0.2.0 (proposal); after all other columns
+        if drude:  # spec 0.2.0; after all other columns
             self.columns += DRUDE_COLUMNS
         if restart_step is not None and path.is_file():
             kept = []

@@ -16,7 +16,7 @@
 //! - **Energy terms:** `lj` (normal pairs and tail), `lj14`, `coulomb` (everything electrostatic,
 //!   including the scaled 1-4 part). This is the split of the OpenMM oracle v1.
 //!
-//! **Drude particles and the species ε scale** (spec 0.2.0 proposal, POL-D3e): with Drude
+//! **Drude particles and the species ε scale** (spec 0.2.0, POL-D3e): with Drude
 //! particles, positions and forces cover the atoms followed by the Drude particles, the Coulomb
 //! sum runs over all of them, and [`crate::drude`] adds the terms `drude_spring`, `thole` and
 //! `tang_toennies`. `lj_species_scale` scales ε per pair of molecule types, in normal and 1-4
