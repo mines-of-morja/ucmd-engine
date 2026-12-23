@@ -204,25 +204,36 @@ fn restart_base(spec: &Path) -> String {
 /// steps. The end states, the thermostat state and the thermo tables must agree bitwise.
 /// Returns the directory of the split run.
 fn assert_restart_is_bitwise(name: &str, spec: &Path, base: &str) -> PathBuf {
-    let full = run_dir(
+    assert_restart_is_bitwise_in(name, base, &|dir, toml| {
+        run_dir(dir, spec, "argon-864", toml)
+    })
+}
+
+/// [`assert_restart_is_bitwise`] in run directories made by `make(name, run_toml)`. A copy of the
+/// checkpoint the restart starts from is kept as `first-segment.ucchk` in the split run's
+/// directory.
+fn assert_restart_is_bitwise_in(
+    name: &str,
+    base: &str,
+    make: &dyn Fn(&str, &str) -> PathBuf,
+) -> PathBuf {
+    let full = make(
         &format!("{name}-full"),
-        spec,
-        "argon-864",
         &base.replace("steps = 25000", "steps = 200"),
     );
+    let output = ucmd()
+        .arg("run")
+        .arg(full.join("run.toml"))
+        .output()
+        .unwrap();
     assert!(
-        ucmd()
-            .arg("run")
-            .arg(full.join("run.toml"))
-            .status()
-            .unwrap()
-            .success()
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 
-    let split = run_dir(
+    let split = make(
         &format!("{name}-split"),
-        spec,
-        "argon-864",
         &base.replace("steps = 25000", "steps = 100"),
     );
     assert!(
@@ -233,6 +244,11 @@ fn assert_restart_is_bitwise(name: &str, spec: &Path, base: &str) -> PathBuf {
             .unwrap()
             .success()
     );
+    std::fs::copy(
+        split.join("out/checkpoint.ucchk"),
+        split.join("first-segment.ucchk"),
+    )
+    .unwrap();
     std::fs::write(
         split.join("run.toml"),
         base.replace("steps = 25000", "steps = 200"),
@@ -250,21 +266,26 @@ fn assert_restart_is_bitwise(name: &str, spec: &Path, base: &str) -> PathBuf {
     let a = ucmd_io::Checkpoint::read(&full.join("out/checkpoint.ucchk")).unwrap();
     let b = ucmd_io::Checkpoint::read(&split.join("out/checkpoint.ucchk")).unwrap();
     assert_eq!((a.meta.step, b.meta.step), (200, 200));
-    let bits = |v: &[ucmd_core::Vec3]| {
-        v.iter()
-            .flat_map(|x| x.to_array().map(f64::to_bits))
-            .collect::<Vec<_>>()
+    // bitwise; on failure, say how many components differ and by how much at most
+    let same_bits = |what: &str, x: &[ucmd_core::Vec3], y: &[ucmd_core::Vec3]| {
+        let pairs = x.iter().zip(y).flat_map(|(p, q)| {
+            let (p, q) = (p.to_array(), q.to_array());
+            (0..3).map(move |d| (p[d], q[d]))
+        });
+        let differ: Vec<f64> = pairs
+            .filter(|(p, q)| p.to_bits() != q.to_bits())
+            .map(|(p, q)| (p - q).abs())
+            .collect();
+        assert!(
+            x.len() == y.len() && differ.is_empty(),
+            "{what} differ: {} of {} components, by up to {:e}",
+            differ.len(),
+            3 * x.len(),
+            differ.iter().fold(0.0, |m: f64, d| m.max(*d))
+        );
     };
-    assert_eq!(
-        bits(&a.state.positions),
-        bits(&b.state.positions),
-        "positions differ"
-    );
-    assert_eq!(
-        bits(&a.state.velocities),
-        bits(&b.state.velocities),
-        "velocities differ"
-    );
+    same_bits("positions", &a.state.positions, &b.state.positions);
+    same_bits("velocities", &a.state.velocities, &b.state.velocities);
     assert_eq!(
         a.meta.thermostat_work_kjmol.to_bits(),
         b.meta.thermostat_work_kjmol.to_bits()
