@@ -24,6 +24,10 @@ pub const KINDS: [&str; 7] = [
 ];
 
 /// Build one provider from its `[[providers]]` table.
+///
+/// `initial` is the package's start state. It is the same for a run and every restart of it, so
+/// what providers take from it (tether anchors, the cell of the automatic PME grid) is too
+/// (invariant 8).
 pub fn make_provider(table: &toml::Table, initial: &State) -> Result<Box<dyn ForceProvider>> {
     let kind = table
         .get("kind")
@@ -38,10 +42,11 @@ pub fn make_provider(table: &toml::Table, initial: &State) -> Result<Box<dyn For
             let config: NonbondedConfig = value
                 .try_into()
                 .with_context(|| format!("[[providers]] kind = \"{kind}\""))?;
+            let grid_cell = initial.cell.clone();
             Ok(if kind == "force-field" {
-                Box::new(ForceField::new(kind, config))
+                Box::new(ForceField::new(kind, config).with_grid_cell(grid_cell))
             } else {
-                Box::new(Nonbonded::new(kind, config))
+                Box::new(Nonbonded::new(kind, config).with_grid_cell(grid_cell))
             })
         }
         "ucmd-ff" => {
@@ -94,7 +99,8 @@ pub fn make_provider(table: &toml::Table, initial: &State) -> Result<Box<dyn For
     }
 }
 
-/// All providers of a run: a single provider as is, several as a composite.
+/// All providers of a run: a single provider as is, several as a composite. `initial` is the
+/// package's start state, as in [`make_provider`].
 pub fn make_providers(config: &RunConfig, initial: &State) -> Result<Box<dyn ForceProvider>> {
     if config.providers.len() == 1 {
         return make_provider(&config.providers[0], initial);

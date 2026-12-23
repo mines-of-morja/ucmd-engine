@@ -431,6 +431,177 @@ fn restart_with_c_rescale_barostat_is_bitwise_identical() {
     );
 }
 
+/// A run directory with a periodic box of 5³ SPC/Fw molecules (the model of the `water-2`
+/// fixture) on a cubic lattice of 0.31 nm, each at the equilibrium geometry in one of six
+/// orientations; the cell edge is 1.55 nm, about 1 g/cm³.
+fn water_box_dir(name: &str, spec: &Path, run_toml: &str) -> PathBuf {
+    const N: usize = 5;
+    const SPACING_NM: f64 = 0.31;
+    let dir = run_dir(name, spec, "water-2", run_toml);
+    let package = dir.join("system.ucsys");
+    let edge = N as f64 * SPACING_NM;
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(package.join("system.json")).unwrap())
+            .unwrap();
+    doc["name"] = "water-box-125".into();
+    doc["description"] = "125 SPC/Fw molecules on a cubic lattice, periodic (test box)".into();
+    doc["periodicity"] = serde_json::json!([true, true, true]);
+    doc["cell_nm"] = serde_json::json!([[edge, 0.0, 0.0], [0.0, edge, 0.0], [0.0, 0.0, edge]]);
+    doc["components"][0]["count"] = (N * N * N).into();
+    doc["atom_count"] = (3 * N * N * N).into();
+    std::fs::write(
+        package.join("system.json"),
+        serde_json::to_string_pretty(&doc).unwrap(),
+    )
+    .unwrap();
+    let (r_oh, half_angle) = (0.1012_f64, 113.24_f64.to_radians() / 2.0);
+    let (along, across) = (r_oh * half_angle.cos(), r_oh * half_angle.sin());
+    let mut x = Vec::new();
+    for m in 0..N * N * N {
+        let (i, j, k) = (m / (N * N), m / N % N, m % N);
+        let o = ucmd_core::Vec3::new(
+            (i as f64 + 0.5) * SPACING_NM,
+            (j as f64 + 0.5) * SPACING_NM,
+            (k as f64 + 0.5) * SPACING_NM,
+        );
+        // the bisector along ±(one axis), the H–H direction along the next axis
+        let sign = if m / 3 % 2 == 0 { 1.0 } else { -1.0 };
+        let mut h = [[0.0; 3], [0.0; 3]];
+        for (side, hk) in [1.0, -1.0].iter().zip(h.iter_mut()) {
+            hk[m % 3] = sign * along;
+            hk[(m + 1) % 3] = side * across;
+        }
+        x.push(o);
+        x.extend(h.map(|d| o + ucmd_core::Vec3::from_array(d)));
+    }
+    ucmd_io::npy::write_vec3_array(&package.join("positions.npy"), &x).unwrap();
+    dir
+}
+
+/// The water box under NPT (CSVR, C-rescale) with PME and the automatic grid, 0.5 fs steps,
+/// checkpoints every 100 steps. α is given, so the tolerance sets only the grid: 0.31 nm·5 =
+/// 1.55 nm and `ewald_tolerance` put the automatic grid at 25 for the package's cell.
+const WATER_NPT_PME: &str = r#"spec_version = "0.1.0"
+system = "system.ucsys"
+
+[run]
+integrator = "velocity-verlet"
+timestep_fs = 0.5
+steps = 25000
+seed = 20261223
+
+[velocities]
+generate = "maxwell-boltzmann"
+temperature_K = 300.0
+
+[thermostat]
+kind = "csvr"
+temperature_K = 300.0
+tau_ps = 0.1
+
+[barostat]
+kind = "c-rescale"
+pressure_bar = 1.0
+tau_ps = 0.5
+compressibility_per_bar = 4.5e-5
+every = 5
+
+[[providers]]
+kind = "force-field"
+cutoff_nm = 0.6
+coulomb = "pme"
+ewald_alpha_per_nm = 5.0
+ewald_tolerance = TOLERANCE
+neighbor_skin_nm = 0.1
+
+[output]
+directory = "out"
+
+[output.thermo]
+file = "thermo.tsv"
+every = 10
+
+[output.checkpoint]
+file = "checkpoint.ucchk"
+every = 100
+"#;
+
+/// Invariant 8 with PME under NPT: the automatic grid is chosen from the package's cell, which
+/// a run and its restarts share, not from the cell at the first evaluation of each process.
+///
+/// The box shrinks by 0.15 % in the first 100 steps (1.55 → 1.5477 nm). The tolerance puts
+/// ⌈2α·h/(3·tol^{1/5})⌉ at 24.020 for the package's cell (grid 25) and at 23.985 for the cell
+/// of the checkpoint (grid 24), about 0.07 % from the boundary on either side; both are
+/// asserted. With α given, the tolerance changes only the grid, so the trajectory is the same
+/// for every tolerance that gives 25 at the start. A restart that chose the grid from its own
+/// start cell would continue on 24³ and leave the continuous trajectory.
+#[test]
+fn restart_with_pme_under_npt_keeps_the_automatic_grid() {
+    let Some(spec) = spec() else { return };
+    let tolerance = 4.605e-4;
+    let base = WATER_NPT_PME.replace("TOLERANCE", &format!("{tolerance:e}"));
+    let split = assert_restart_is_bitwise_in("restart-npt-pme", &base, &|dir, toml| {
+        water_box_dir(dir, &spec, toml)
+    });
+
+    // the case is the one meant: the cell at step 100 gives another automatic grid
+    let grid =
+        |cell: &ucmd_core::Cell| ucmd_providers_classical::pme::grid_for(cell, 5.0, tolerance);
+    let start = ucmd_io::read_package(&split.join("system.ucsys"))
+        .unwrap()
+        .state
+        .cell
+        .unwrap();
+    let at_restart = ucmd_io::Checkpoint::read(&split.join("first-segment.ucchk"))
+        .unwrap()
+        .state
+        .cell
+        .unwrap();
+    assert_eq!(grid(&start), [25; 3]);
+    assert_ne!(
+        grid(&at_restart),
+        grid(&start),
+        "the box moved from {:?} to {:?} nm without changing the automatic grid",
+        start.heights(),
+        at_restart.heights()
+    );
+}
+
+/// Invariant 8 for providers built from the start state: `anchor = "initial"` tethers to the
+/// package's positions in a restart too, not to the positions of the checkpoint.
+#[test]
+fn restart_keeps_the_initial_tether_anchors() {
+    let Some(spec) = spec() else { return };
+    let base = r#"spec_version = "0.1.0"
+system = "system.ucsys"
+
+[run]
+integrator = "velocity-verlet"
+timestep_fs = 1.0
+steps = 25000
+seed = 1
+
+[[providers]]
+kind = "harmonic-tether"
+k_kjmol_nm2 = 1000.0
+anchor = "initial"
+
+[output]
+directory = "out"
+
+[output.thermo]
+file = "thermo.tsv"
+every = 10
+
+[output.checkpoint]
+file = "checkpoint.ucchk"
+every = 100
+"#;
+    assert_restart_is_bitwise_in("restart-tether", base, &|dir, toml| {
+        run_dir(dir, &spec, "harmonic-3d", toml)
+    });
+}
+
 /// E2.7: under NPT the conserved quantity H = K + U + P₀V + bath − barostat work stays
 /// constant up to integration error. The energy of each rescaling is booked by the trapezoid
 /// rule; a one-sided estimate let H drift by ±2 kJ/mol/ps here (45 kJ/mol over 20 ps).

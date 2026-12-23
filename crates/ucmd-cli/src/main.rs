@@ -792,7 +792,9 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
             )
         }
     };
-    let provider = registry::make_providers(&s.config, &state)?;
+    // From the package's state, not the checkpoint's: a restart builds the same providers as the
+    // run it continues (tether anchors, the cell of the automatic PME grid; invariant 8).
+    let provider = registry::make_providers(&s.config, &s.package.state)?;
     let remove_com_every = s.config.momentum.as_ref().map_or(0, |m| m.remove_com_every);
     // The centre-of-mass momentum stays zero under NVE, CSVR and Nosé–Hoover chains, but
     // Langevin noise thermalizes it unless it is removed (the convention of GROMACS and OpenMM).
