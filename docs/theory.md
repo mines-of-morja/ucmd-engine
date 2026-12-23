@@ -507,8 +507,12 @@ $$
 $$
 
 The default grid is the smallest number with prime factors 2, 3, 5, 7 that is at least
-$\lceil2\alpha h_d/(3\delta^{1/5})\rceil$, with $h_d$ the diagonal elements of $\mathbf h$.
-The grid is fixed at the first evaluation and kept if the cell later changes.
+$\lceil2\alpha h_d/(3\delta^{1/5})\rceil$, with $h_d$ the diagonal elements of $\mathbf h$ of
+the package's cell. It is chosen once and kept when a barostat changes the cell. A restart
+starts from the same package, so it continues on the same grid even where its own start cell
+would give another one; otherwise the restart would leave the continuous trajectory (invariant
+8). The OpenMM bridge takes its grid from the package's cell as well. Where there is no package,
+as when the provider is used as a library, the cell of the first evaluation is used instead.
 
 As with any smooth PME, $\sum_i\mathbf F_i$ is small but not exactly zero. Total momentum is
 therefore not strictly conserved.
