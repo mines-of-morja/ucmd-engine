@@ -82,6 +82,21 @@ def test_signals_in_a_row_are_one_request(monkeypatch) -> None:
     assert end.value.code == 128 + signal.SIGINT
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [{"ewald_alpha_per_nm": a} for a in (0.0, -3.0, float("nan"), float("inf"))]
+    + [{"ewald_tolerance": t} for t in (0.0, 0.5, 0.7, float("nan"))],
+)
+def test_ewald_settings_out_of_range_are_refused(setting: dict) -> None:
+    with pytest.raises(ModelError, match="ewald"):
+        NonbondedSettings.from_provider({"kind": "force-field", "cutoff_nm": 0.9, **setting})
+
+
+def test_ewald_settings_in_range_are_used() -> None:
+    provider = {"kind": "force-field", "cutoff_nm": 0.9, "ewald_alpha_per_nm": 3.0}
+    assert pme_parameters(3.0 * np.eye(3), NonbondedSettings.from_provider(provider))[0] == 3.0
+
+
 @needs_fixtures
 def test_a_slab_is_refused(tmp_path: Path) -> None:
     package = tmp_path / "slab.ucsys"

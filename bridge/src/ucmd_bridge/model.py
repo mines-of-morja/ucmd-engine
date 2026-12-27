@@ -76,6 +76,12 @@ class NonbondedSettings:
             raise ModelError(
                 'coulomb = "ewald" is not implemented in the OpenMM backend; use "pme"'
             )
+        # the engine's ranges; `not (…)` so that NaN is refused too
+        if not 0.0 < s.ewald_tolerance < 0.5:
+            raise ModelError(f"0 < ewald_tolerance < 0.5, not {s.ewald_tolerance}")
+        alpha = s.ewald_alpha_per_nm
+        if alpha is not None and not (alpha > 0.0 and math.isfinite(alpha)):
+            raise ModelError(f"ewald_alpha_per_nm must be > 0, not {alpha}")
         if s.dispersion_correction and s.lj_cutoff_mode != "truncate":
             raise ModelError("the tail correction is implemented with lj_cutoff_mode = truncate")
         return s
@@ -98,7 +104,9 @@ def pme_parameters(cell_nm, s: NonbondedSettings) -> tuple[float, int, int, int]
     """α (nm⁻¹) and grid as the engine chooses them: α = √(−ln 2δ)/r_c and
     n_d = legal(⌈2α·h_d / (3δ^{1/5})⌉) with h_d the diagonal of the reduced cell."""
     assert s.cutoff_nm is not None
-    alpha = s.ewald_alpha_per_nm or math.sqrt(-math.log(2.0 * s.ewald_tolerance)) / s.cutoff_nm
+    alpha = s.ewald_alpha_per_nm
+    if alpha is None:
+        alpha = math.sqrt(-math.log(2.0 * s.ewald_tolerance)) / s.cutoff_nm
     if s.pme_grid is not None:
         return (alpha, *s.pme_grid)
     scale = 2.0 * alpha / (3.0 * s.ewald_tolerance**0.2)

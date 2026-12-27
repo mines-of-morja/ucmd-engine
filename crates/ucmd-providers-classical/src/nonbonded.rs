@@ -471,10 +471,18 @@ impl ForceProvider for Nonbonded {
             }
             _ => {}
         }
-        if !(c.neighbor_skin_nm >= 0.0 && c.ewald_tolerance > 0.0 && c.ewald_tolerance < 1.0) {
+        // α = √(−ln(2·tol))/r_c is 0 at tol = 0.5 and not a number above it
+        if !(c.neighbor_skin_nm >= 0.0 && c.ewald_tolerance > 0.0 && c.ewald_tolerance < 0.5) {
             return Err(ForceError::InvalidInput(
-                "neighbor_skin_nm must be ≥ 0 and 0 < ewald_tolerance < 1".into(),
+                "neighbor_skin_nm must be ≥ 0 and 0 < ewald_tolerance < 0.5".into(),
             ));
+        }
+        if let Some(alpha) = c.ewald_alpha_per_nm
+            && !(alpha.is_finite() && alpha > 0.0)
+        {
+            return Err(ForceError::InvalidInput(format!(
+                "ewald_alpha_per_nm must be > 0, not {alpha}"
+            )));
         }
         let ff = system.forcefield.as_ref().ok_or_else(|| {
             ForceError::InvalidInput("nonbonded terms need a parameterized package".into())

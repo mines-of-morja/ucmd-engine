@@ -102,3 +102,35 @@ fn a_slab_gets_no_ewald_sum_and_no_tail_correction() {
         assert_eq!(result.is_ok(), ok, "{periodicity:?}: {result:?}");
     }
 }
+
+#[test]
+fn ewald_parameters_out_of_range_are_refused() {
+    let initialize = |config| Nonbonded::new("nb", config).initialize(&ions(1.0, [true; 3]));
+    for alpha in [0.0, -3.0, f64::NAN, f64::INFINITY] {
+        let result = initialize(NonbondedConfig {
+            ewald_alpha_per_nm: Some(alpha),
+            ..pme()
+        });
+        assert!(
+            matches!(result, Err(ForceError::InvalidInput(_))),
+            "alpha {alpha}: {result:?}"
+        );
+    }
+    // from 0.5 on, α = √(−ln(2·tolerance))/r_c is zero or not a number
+    for ewald_tolerance in [0.0, 0.5, 0.7, f64::NAN] {
+        let result = initialize(NonbondedConfig {
+            ewald_tolerance,
+            ..pme()
+        });
+        assert!(
+            matches!(result, Err(ForceError::InvalidInput(_))),
+            "tolerance {ewald_tolerance}: {result:?}"
+        );
+    }
+    initialize(NonbondedConfig {
+        ewald_alpha_per_nm: Some(3.0),
+        ewald_tolerance: 0.49,
+        ..pme()
+    })
+    .unwrap();
+}
