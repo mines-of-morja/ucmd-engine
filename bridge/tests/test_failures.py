@@ -114,6 +114,55 @@ def test_package_velocities_lose_their_centre_of_mass_motion(tmp_path: Path) -> 
     np.testing.assert_allclose(frames[0], expected, atol=1e-12)
 
 
+class _State:
+    def __init__(self, energy: float, forces: np.ndarray) -> None:
+        self.energy, self.forces = energy, forces
+
+    def getPotentialEnergy(self):
+        from openmm import unit
+
+        return self.energy * unit.kilojoule_per_mole
+
+    def getForces(self, asNumpy: bool):
+        from openmm import unit
+
+        return self.forces * unit.kilojoule_per_mole / unit.nanometer
+
+
+class _Context:
+    """A context that returns the given energy and forces, whatever the positions."""
+
+    def __init__(self, energy: float, forces: np.ndarray) -> None:
+        self.state = _State(energy, forces)
+
+    def setPositions(self, _x) -> None:
+        pass
+
+    def getState(self, **_what) -> _State:
+        return self.state
+
+
+def test_nan_does_not_pass_the_conformance_check(tmp_path: Path) -> None:
+    from openmm import unit
+
+    reference = {
+        "energy_kjmol": -1.0,
+        "cell_nm": None,
+        "tolerance_energy_relative": 1e-6,
+        "tolerance_force_relative": 1e-5,
+    }
+    (tmp_path / "reference.json").write_text(json.dumps(reference))
+    np.save(tmp_path / "positions.npy", np.zeros((4, 3)))
+    np.save(tmp_path / "forces.npy", np.ones((4, 3)))
+    good = np.ones((4, 3))
+    conformance(_Context(-1.0, good), tmp_path, unit, "double")
+    one_nan = good.copy()
+    one_nan[2, 1] = np.nan
+    for energy, forces in [(-1.0, one_nan), (np.nan, good), (-1.1, good), (-1.0, 1.1 * good)]:
+        with pytest.raises(ModelError, match="conformance check failed"):
+            conformance(_Context(energy, forces), tmp_path, unit, "double")
+
+
 @pytest.mark.parametrize(
     "setting",
     [{"ewald_alpha_per_nm": a} for a in (0.0, -3.0, float("nan"), float("inf"))]

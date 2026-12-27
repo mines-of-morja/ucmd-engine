@@ -433,7 +433,8 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
     }
     force_tolerance = FORCE_TOLERANCE.get(precision) or ref["tolerance_force_relative"]
     result["conformance_force_tolerance"] = force_tolerance
-    if de > ref["tolerance_energy_relative"] or df > force_tolerance:
+    # written so that NaN fails: every comparison with it is false
+    if not (de <= ref["tolerance_energy_relative"] and df <= force_tolerance):
         raise ModelError(
             f"conformance check failed: energy {energy:.6f} vs {e_ref:.6f} kJ/mol "
             f"(relative {de:.1e}, tolerance {ref['tolerance_energy_relative']:.0e}), "
