@@ -164,6 +164,10 @@ pub struct Nonbonded {
     chunks: Vec<PairSums>,
 }
 
+/// Why a partially periodic system gets no LJ tail correction.
+pub(crate) const SLAB_TAIL: &str = "the dispersion correction assumes a homogeneous fluid and \
+    needs a fully periodic system";
+
 /// Most chunks the pair loop is cut into.
 const MAX_CHUNKS: usize = 64;
 /// Fewest pairs per chunk (counting every pair of the rows), so small systems are not cut into
@@ -485,6 +489,20 @@ impl ForceProvider for Nonbonded {
         self.n_types = classes.len();
         self.type_of = class_of;
         let particles = Particles::new(system, charges);
+        // The reciprocal sum and the tail correction hold for three periodic directions only: in a
+        // slab they would add images along the open direction. Without charges the sum is zero.
+        if periodic && !system.periodicity.iter().all(|&p| p) {
+            if self.method != CoulombMethod::Direct && particles.charges.iter().any(|&q| q != 0.0) {
+                return Err(ForceError::Unsupported(
+                    "Ewald and PME need a fully periodic system; partially periodic ones (slabs) \
+                     are not supported"
+                        .into(),
+                ));
+            }
+            if c.dispersion_correction {
+                return Err(ForceError::Unsupported(SLAB_TAIL.into()));
+            }
+        }
         self.charges = particles.charges;
         self.topology = particles.topology;
         self.drude = DrudeTerms::new(system, &self.topology, c.neighbor_skin_nm)?;

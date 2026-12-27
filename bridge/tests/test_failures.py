@@ -80,3 +80,16 @@ def test_signals_in_a_row_are_one_request(monkeypatch) -> None:
     with pytest.raises(SystemExit) as end:
         signal.raise_signal(signal.SIGINT)
     assert end.value.code == 128 + signal.SIGINT
+
+
+@needs_fixtures
+def test_a_slab_is_refused(tmp_path: Path) -> None:
+    package = tmp_path / "slab.ucsys"
+    shutil.copytree(SPEC / "fixtures/valid/argon-864", package)
+    load(package)
+    path = package / "system.json"
+    doc = json.loads(path.read_text())
+    doc["periodicity"] = [True, True, False]
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="partially periodic"):
+        load(package)

@@ -270,6 +270,10 @@ def load(path: Path | str) -> Topology:
     if version not in (["0", "1"], ["0", "2"]):
         got = doc.get("spec_version")
         raise ValueError(f"the bridge reads spec 0.1 and 0.2 packages, got {got}")
+    if any(doc["periodicity"]) and not all(doc["periodicity"]):
+        raise ValueError(
+            f"periodicity {doc['periodicity']}: OpenMM has no partially periodic systems (slabs)"
+        )
     ff = doc.get("forcefield")
     if ff is None:
         raise ValueError("the OpenMM backend needs a parameterized package")

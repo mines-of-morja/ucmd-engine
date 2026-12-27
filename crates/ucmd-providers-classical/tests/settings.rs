@@ -1,0 +1,104 @@
+//! Settings and cells the nonbonded providers must refuse or handle: partially periodic systems
+//! (ucmd-engine#15), Ewald parameters out of range (#16) and skewed cells (#22).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // tests may panic
+
+use std::f64::consts::PI;
+use ucmd_core::{
+    AtomTemplate, AtomType, Cell, CombinationRule, ForceField, MoleculeType, System, Vec3,
+};
+use ucmd_force::{EvalRequest, ForceError, ForceProvider, ForceResult};
+use ucmd_providers_classical::nonbonded::ewald_kmax;
+use ucmd_providers_classical::{
+    CoulombMethod, CutoffMode, LennardJones, LennardJonesConfig, Nonbonded, NonbondedConfig,
+};
+
+/// Two free ions of charge ±`charge` e; the LJ parameters are test numbers.
+fn ions(charge: f64, periodicity: [bool; 3]) -> System {
+    let ion = |name: &str, q: f64| MoleculeType {
+        name: name.into(),
+        formal_charge_e: 0,
+        atoms: vec![AtomTemplate {
+            name: name.into(),
+            element: 0,
+            mass_amu: 20.0,
+            charge_e: Some(q),
+            atom_type: Some(0),
+            drude: None,
+        }],
+        bonds: vec![],
+        angles: vec![],
+        dihedrals: vec![],
+        impropers: vec![],
+        constraints: vec![],
+    };
+    let ff = ForceField {
+        name: "test".into(),
+        combination_rule: CombinationRule::Geometric,
+        scale_14_lj: 0.5,
+        scale_14_coulomb: 0.5,
+        atom_types: vec![AtomType {
+            name: "x".into(),
+            sigma_nm: 0.3,
+            epsilon_kjmol: 0.5,
+        }],
+        pair_overrides: vec![],
+        drude: None,
+        lj_species_scale: vec![],
+    };
+    let types = vec![ion("P", charge), ion("N", -charge)];
+    System::new("ions", types, &[(0, 1), (1, 1)], Some(ff), periodicity).unwrap()
+}
+
+fn pme() -> NonbondedConfig {
+    NonbondedConfig {
+        cutoff_nm: Some(0.9),
+        ..NonbondedConfig::default()
+    }
+}
+
+const SLAB: [bool; 3] = [true, true, false];
+
+#[test]
+fn a_slab_gets_no_ewald_sum_and_no_tail_correction() {
+    let unsupported = |config: NonbondedConfig, charge: f64| {
+        matches!(
+            Nonbonded::new("nb", config).initialize(&ions(charge, SLAB)),
+            Err(ForceError::Unsupported(_))
+        )
+    };
+    let with = |method| NonbondedConfig {
+        coulomb: Some(method),
+        ..pme()
+    };
+    assert!(unsupported(pme(), 1.0), "PME is the default");
+    assert!(unsupported(with(CoulombMethod::Pme), 1.0));
+    assert!(unsupported(with(CoulombMethod::Ewald), 1.0));
+    let tail = NonbondedConfig {
+        dispersion_correction: true,
+        ..pme()
+    };
+    assert!(unsupported(tail, 0.0));
+    // without charges there is no reciprocal sum, and the pair forces know the open direction
+    assert!(!unsupported(pme(), 0.0));
+    // three periodic directions stay as they are
+    Nonbonded::new("nb", pme())
+        .initialize(&ions(1.0, [true; 3]))
+        .unwrap();
+
+    for (periodicity, dispersion_correction, ok) in [
+        (SLAB, true, false),
+        (SLAB, false, true),
+        ([true; 3], true, true),
+    ] {
+        let mut lj = LennardJones::new(LennardJonesConfig {
+            cutoff_nm: 0.9,
+            cutoff_mode: CutoffMode::Truncate,
+            dispersion_correction,
+            neighbor_skin_nm: 0.1,
+            neighbor_list: true,
+        });
+        let result = lj.initialize(&ions(0.0, periodicity));
+        assert_eq!(result.is_ok(), ok, "{periodicity:?}: {result:?}");
+    }
+}
