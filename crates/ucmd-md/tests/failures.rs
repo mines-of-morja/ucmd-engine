@@ -250,3 +250,44 @@ fn a_failed_step_leaves_no_trace() {
         assert_eq!(generator(&broken), generator(&whole), "{case}: generators");
     }
 }
+
+/// Every force on a rigid water can be projected, and nothing is left along a constraint. A force
+/// along the symmetry axis (as in a crystal) used to be refused nearly always, a random one now and
+/// then: where a constraint's own terms cancel, the residual cannot reach a tolerance relative to
+/// them alone.
+#[test]
+fn forces_on_a_rigid_water_are_projected() {
+    let mut rng = ChaCha8Rng::seed_from_u64(5);
+    let (r_oh, half) = (0.1012f64, 113.24f64.to_radians() / 2.0);
+    let w = [15.9994, 1.008, 1.008].map(|m: f64| 1.0 / m);
+    let direction = |rng: &mut ChaCha8Rng| (2.0 * unit_cube(rng) - Vec3::ONE).normalize();
+    for k in 0..20_000 {
+        let a = direction(&mut rng);
+        let t = direction(&mut rng);
+        let b = (t - a * a.dot(t)).normalize();
+        let x = [
+            Vec3::ZERO,
+            r_oh * (half.cos() * a + half.sin() * b),
+            r_oh * (half.cos() * a - half.sin() * b),
+        ];
+        let pairs = vec![(0, 1, r_oh), (0, 2, r_oh), (1, 2, (x[1] - x[2]).length())];
+        let constraints = Constraints::from_pairs(pairs.clone());
+        // every second force lies along the symmetry axis, as in a crystal
+        let f = if k % 2 == 0 {
+            [a * 1e3, a * -500.0, a * -500.0]
+        } else {
+            [(); 3].map(|()| direction(&mut rng) * 1e3)
+        };
+        let projected = constraints
+            .project_forces(&x, &f, &w, None)
+            .unwrap_or_else(|e| panic!("force {k}: {e}"));
+        let largest = f.iter().map(|f| f.length()).fold(0.0, f64::max);
+        for &(i, j, d) in &pairs {
+            let along = (x[i] - x[j]).dot(projected[i] * w[i] - projected[j] * w[j]);
+            assert!(
+                along.abs() <= 1e-8 * d * largest,
+                "force {k}: {along:e} along {i}-{j}"
+            );
+        }
+    }
+}
