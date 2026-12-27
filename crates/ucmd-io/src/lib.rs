@@ -8,10 +8,10 @@
 //!
 //! - Writers (observers): [`ThermoWriter`] (TSV), [`XyzWriter`] (extended XYZ, Å, for viewers),
 //!   `H5mdWriter` (feature `h5md`, spec/trajectory-h5md.md).
+//! - Reader (feature `h5md`): `H5mdReader`, positions and box frame by frame, for `ucmd rerun`;
+//!   `read_restarts`, the restart records of a trajectory.
 //!
 //! - [`Checkpoint`]: exact restart files (spec/checkpoint.md).
-//!
-//! Planned: H5MD reader for `ucmd rerun`.
 
 pub mod checkpoint;
 pub mod config;

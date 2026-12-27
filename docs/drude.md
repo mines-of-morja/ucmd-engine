@@ -4,9 +4,11 @@ Scope: single points. The engine computes the energy, forces and virial of a pol
 at given positions, as the reference for the OpenMM bridge. Drude dynamics are not implemented
 in the Rust engine.
 
-The format is the spec 0.2.0 proposal (umbrella
-[PR #59](https://github.com/mines-of-morja/UnitcellMD/pull/59)), which is not approved yet. If the
-proposal changes, this code changes with it.
+The format is that of spec 0.2.0 (umbrella
+[PR #59](https://github.com/mines-of-morja/UnitcellMD/pull/59)), approved by the author on
+2026-12-11 and tagged `spec-v0.2.0` (umbrella
+[ADR 0026](https://github.com/mines-of-morja/UnitcellMD/blob/main/docs/decisions/0026-drude-polarization-in-the-spec.md)).
+The approval changed only where Drude particles start in a run (ADR 0026, choice 8).
 
 ## Types and who owns what
 

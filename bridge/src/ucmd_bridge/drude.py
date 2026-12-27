@@ -1,5 +1,5 @@
 """Drude polarization of the OPLS&Pol form (Wang & Wu, npj Comput. Mater. 12, 248 (2026), SI
-Eqs. 9-24) on OpenMM, for a spec 0.2 package (proposal; docs/design/polarizability.md §3).
+Eqs. 9-24) on OpenMM, for a spec 0.2 package (docs/design/polarizability.md §3).
 
 Particles (model.particles_of_atoms): every atom is a core at its canonical index; the Drude
 particles follow all atoms, in the order of their cores. A core carries q' − q_DP and m − m_D, its
@@ -252,7 +252,7 @@ def relax_drudes(system: mm.System, top: Topology, positions: np.ndarray, platfo
     keeps in place. On the CPU (or Reference) platform also for a GPU run, so that no GPU
     reordering of identical molecules can relabel atoms.
 
-    Why a run needs it: from the cores (zero separation, what the 0.2.0 proposal says) the Drude
+    Why a run needs it: from the cores (zero separation, what the 0.2.0 proposal said) the Drude
     particles fall into their field, the relative motion reaches about 80 K within 1 fs, and with
     3708 Drude particles OpenMM's 1 K Nosé–Hoover chain (length 3, 0.05 ps) drives itself to NaN
     within 22 steps (validation/pol-d3-drude). Relaxed, it starts below 1 K and runs.

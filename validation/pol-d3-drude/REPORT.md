@@ -2,6 +2,9 @@
 
 - **Model:** OPLS&Pol's form (Wang & Wu, npj Comput. Mater. 12, 248 (2026), SI Eqs. 9–24) as the
   spec 0.2.0 proposal writes it (umbrella PR #59, system-package.md §5.4–5.5; not approved yet).
+  - *Note 2026-12-23:* spec 0.2.0 has since been approved by the author (2026-12-11, umbrella
+    ADR 0026) and tagged `spec-v0.2.0`. The approval changed choice 8: Drude particles start
+    relaxed, as the bridge already did (§4.1). The rest of this report is unchanged.
 - **Code:** `bridge/src/ucmd_bridge/drude.py`, `model.py`, `package.py`, `openmm_backend.py`.
 - **Versions:** OpenMM 8.6.1 (Reference and CPU platforms), Python 3.13, NumPy 2.5.5, 2026-12-11.
 - **State:** model and dynamics checked on the CPU; the timing ran on the GPU (MI50, HIP mixed) on

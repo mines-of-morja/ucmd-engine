@@ -8,8 +8,9 @@ of a 7036-atom electrolyte at 288 K instead of 293 K: a different ensemble. Thes
 the engine's operator splittings (PLAN.md §2.5, ucmd-md), step by step:
 
 - velocity Verlet:       B(½) A(1) F B(½)
-- Nosé–Hoover chain:     O(½) B(½) A(1) F B(½) O(½), the chain propagated with the fifth-order
-                         Suzuki–Yoshida weights, masses Q₁ = N_f kT τ², Q_j = kT τ² (thermostat.rs)
+- Nosé–Hoover chain:     O(½) B(½) A(1) F B(½) O(½), the chain propagated with the five-stage,
+                         fourth-order Suzuki–Yoshida weights, masses Q₁ = N_f kT τ², Q_j = kT τ²
+                         (thermostat.rs)
 - Langevin BAOAB:        B(½) A(½) O(1) A(½) F B(½), O exact: v ← c v + √((1 − c²) kT/m) R
 
 so the velocities, the kinetic energy and the conserved quantity mean the same on both backends.
