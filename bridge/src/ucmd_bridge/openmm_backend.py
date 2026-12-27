@@ -424,7 +424,9 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
     forces = state.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
     e_ref = float(ref["energy_kjmol"])
     de = abs(energy - e_ref) / max(abs(e_ref), 1.0)
-    df = float(np.abs(forces - forces_ref).max() / np.abs(forces_ref).max())
+    worst, largest = np.abs(forces - forces_ref).max(), np.abs(forces_ref).max()
+    with np.errstate(divide="ignore"):  # no force in the reference: only the same forces agree
+        df = float(worst / largest) if worst != 0.0 else 0.0
     result = {
         "conformance_energy_relative": de,
         "conformance_force_relative": df,

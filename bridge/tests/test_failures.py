@@ -218,6 +218,15 @@ def test_nan_does_not_pass_the_conformance_check(tmp_path: Path) -> None:
     for energy, forces in [(-1.0, one_nan), (np.nan, good), (-1.1, good), (-1.0, 1.1 * good)]:
         with pytest.raises(ModelError, match="conformance check failed"):
             conformance(_Context(energy, forces), tmp_path, unit, "double")
+    # a system without forces has no scale for the relative difference
+    none = np.zeros((4, 3))
+    np.save(tmp_path / "forces.npy", none)
+    assert conformance(_Context(-1.0, none), tmp_path, unit, "double")[
+        "conformance_force_relative"
+    ] == 0.0  # fmt: skip
+    for forces in (1e-3 * good, 0.0 * one_nan):
+        with pytest.raises(ModelError, match="conformance check failed"):
+            conformance(_Context(-1.0, forces), tmp_path, unit, "double")
 
 
 @pytest.mark.parametrize(
