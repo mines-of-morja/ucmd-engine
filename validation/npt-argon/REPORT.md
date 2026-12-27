@@ -70,7 +70,9 @@
   - *Note 2026-12-23:* settled on 2026-11-28 under the author's delegation (open to overrule):
     the water validation is SC-3's three-arm test, 512 SPC/Fw at 1 fs, three seeds per arm,
     judged against the barostats' different pressure definitions (V-3's prediction), not
-    against Wu 2006. It passes on that basis. Evidence in the umbrella repo:
+    against Wu 2006. It passes on that basis. Without it the direct comparison reads "different":
+    C-rescale (molecular) − OpenMM = −0.0017 g/cm³ (−0.17 %), 95 % limit 0.0014; V-3 predicted
+    −0.0013 before the result was read. Evidence in the umbrella repo:
     `docs/design/E2.7.md` §7 decision 4, `studies/2026-11-25_water-npt-cpu-molecular/README.md`
     (Result) and the `docs/STATUS.md` entry of 2026-11-28 (SC-3 test 2). Not repeated here.
 - **Anisotropic coupling** (for crystals) is not implemented; run.toml refuses it.
