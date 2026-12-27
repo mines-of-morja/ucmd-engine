@@ -108,3 +108,16 @@ def test_a_slab_is_refused(tmp_path: Path) -> None:
     path.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="partially periodic"):
         load(package)
+
+
+def test_a_restart_with_other_thermo_columns_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "thermo.tsv"
+    writer = ThermoWriter(path, None)
+    writer.write({"step": 0, "time_ps": 0.0, "temperature_K": 300.0})
+    writer.close()
+    text = path.read_text()
+    with pytest.raises(ModelError, match="other columns"):
+        ThermoWriter(path, 0, pressure_molecular=True)
+    assert path.read_text() == text
+    ThermoWriter(path, 0).close()
+    assert path.read_text() == text

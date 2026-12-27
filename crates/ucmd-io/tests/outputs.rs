@@ -145,6 +145,37 @@ fn record(observer: &mut dyn Observer, steps: u64) {
     }
 }
 
+#[test]
+fn a_restart_with_other_thermo_columns_is_refused() {
+    let path = scratch("columns").join("thermo.tsv");
+    let sets = [(false, false), (true, false), (false, true), (true, true)].map(
+        |(pressure_tensor, pressure_molecular)| OptionalColumns {
+            pressure_tensor,
+            pressure_molecular,
+        },
+    );
+    for before in sets {
+        let mut writer = ThermoWriter::create(&path, 1, before).unwrap();
+        record(&mut writer, 5);
+        drop(writer);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for after in sets.into_iter().filter(|s| *s != before) {
+            let Err(error) = ThermoWriter::open_append(&path, 1, 2, after) else {
+                panic!("{before:?} -> {after:?} was accepted");
+            };
+            assert!(error.to_string().contains("thermo.tsv"), "{error}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                text,
+                "the file was changed"
+            );
+        }
+        drop(ThermoWriter::open_append(&path, 1, 2, before).unwrap());
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(kept.lines().count(), 4, "header and steps 0 to 2");
+    }
+}
+
 #[cfg(feature = "h5md")]
 fn trajectory(path: &std::path::Path, spec_version: &str) -> ucmd_io::H5mdWriter {
     let provenance = ucmd_io::H5mdProvenance {
