@@ -338,6 +338,18 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig, SpecError> {
             "/thermostat",
         ));
     }
+    // The energy terms are written under these names: two providers with one name would share a
+    // column, and the second one's values would be lost.
+    let names: Vec<_> = config.providers.iter().map(provider_name).collect();
+    for (k, name) in names.iter().enumerate() {
+        if names[..k].contains(name) {
+            return Err(SpecError::new(
+                ErrorCode::Incompatible,
+                format!("two providers are named {name:?}; give each its own name"),
+                format!("/providers/{k}"),
+            ));
+        }
+    }
     config.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     Ok(config)
 }
@@ -446,18 +458,6 @@ fn check_ranges(c: &RunConfig) -> Result<(), SpecError> {
         if !kind_ok || !name_ok {
             return Err(schema(
                 "provider needs a kind like \"lennard-jones\" and an optional simple name",
-                format!("/providers/{k}"),
-            ));
-        }
-    }
-    // The energy terms are written under these names: two providers with one name would share a
-    // column, and the second one's values would be lost.
-    let names: Vec<_> = c.providers.iter().map(provider_name).collect();
-    for (k, name) in names.iter().enumerate() {
-        if names[..k].contains(name) {
-            return Err(SpecError::new(
-                ErrorCode::Incompatible,
-                format!("two providers are named {name:?}; give each its own name"),
                 format!("/providers/{k}"),
             ));
         }
