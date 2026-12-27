@@ -39,6 +39,7 @@ pub struct CRescaleConfig {
 }
 
 /// Isotropic stochastic cell rescaling (C-rescale).
+#[derive(Clone)]
 pub struct CRescale {
     config: CRescaleConfig,
     rng: ChaCha8Rng,

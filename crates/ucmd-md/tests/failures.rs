@@ -111,3 +111,142 @@ fn the_minimizer_keeps_the_displacement_limit_when_it_steps_back() {
         );
     }
 }
+
+/// Harmonic tethers to the origin with a virial; fails when it evaluates step `fail_at`.
+struct Tether {
+    fail_at: Option<u64>,
+}
+
+impl ForceProvider for Tether {
+    fn name(&self) -> &str {
+        "tether"
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            periodic: true,
+            virial: true,
+            energy_terms: false,
+            deterministic: true,
+        }
+    }
+    fn initialize(&mut self, _: &System) -> Result<(), ForceError> {
+        Ok(())
+    }
+    fn evaluate(
+        &mut self,
+        x: &[Vec3],
+        _: Option<&Cell>,
+        request: &EvalRequest,
+        out: &mut ForceResult,
+    ) -> Result<(), ForceError> {
+        if self.fail_at == Some(request.step) {
+            return Err(ForceError::NotConverged("test".into()));
+        }
+        out.reset(x.len());
+        for (f, r) in out.forces.iter_mut().zip(x) {
+            *f = -1000.0 * *r;
+        }
+        out.energy = Some(500.0 * x.iter().map(|r| r.length_squared()).sum::<f64>());
+        out.virial = Some(Mat3::IDENTITY * -10.0);
+        Ok(())
+    }
+}
+
+/// Invariant 8: after a failed step the thermostat, the barostat and their generators are those
+/// of the last good state, and going on from there gives the uninterrupted run bit for bit.
+#[test]
+fn a_failed_step_leaves_no_trace() {
+    let atom = AtomTemplate {
+        name: "X".into(),
+        element: 0,
+        mass_amu: 1.0,
+        charge_e: None,
+        atom_type: None,
+        drude: None,
+    };
+    let molecule = MoleculeType {
+        name: "X".into(),
+        formal_charge_e: 0,
+        atoms: vec![atom],
+        bonds: vec![],
+        angles: vec![],
+        dihedrals: vec![],
+        impropers: vec![],
+        constraints: vec![],
+    };
+    let system = System::new("t", vec![molecule], &[(0, 8)], None, [true; 3]).unwrap();
+    let state = || {
+        let x = (0..8).map(|k| Vec3::new(0.01 * f64::from(k), 0.02, -0.01 * f64::from(k)));
+        let v = (0..8).map(|k| Vec3::new(0.3, -0.1 * f64::from(k), 0.2));
+        State::new(x.collect(), Some(v.collect()), Some(cubic(2.0)))
+    };
+    let thermostat = |name: &str| -> Option<Box<dyn Thermostat>> {
+        let rng = stream(1, STREAM_THERMOSTAT);
+        match name {
+            "csvr" => Some(Box::new(Csvr::new(300.0, 0.1, rng))),
+            "nose-hoover-chain" => Some(Box::new(NoseHooverChain::new(300.0, 0.1, 3))),
+            "langevin" => Some(Box::new(Langevin::new(300.0, 1.0, rng))),
+            _ => None,
+        }
+    };
+    let barostat = || {
+        let config = CRescaleConfig {
+            pressure_bar: 1.0,
+            tau_ps: 0.5,
+            compressibility_per_bar: 1e-5,
+            every: 1,
+            temperature_k: 300.0,
+        };
+        CRescale::new(config, stream(1, STREAM_BAROSTAT)).unwrap()
+    };
+    for (name, pressure) in [
+        ("none", false),
+        ("csvr", false),
+        ("nose-hoover-chain", false),
+        ("langevin", false),
+        ("csvr", true),
+        ("nose-hoover-chain", true),
+    ] {
+        let start = |fail_at| {
+            let md = Dynamics::new(
+                &system,
+                Tether { fail_at },
+                state(),
+                DynamicsConfig::nve(0.001),
+                thermostat(name),
+            )
+            .unwrap();
+            if pressure {
+                md.with_barostat(barostat()).unwrap()
+            } else {
+                md
+            }
+        };
+        let mut whole = start(None);
+        let mut broken = start(Some(7));
+        for _ in 0..6 {
+            whole.step().unwrap();
+            broken.step().unwrap();
+        }
+        let case = format!("{name}, barostat {pressure}");
+        assert!(broken.step().is_err(), "{case}");
+        assert_eq!(broken.state(), whole.state(), "{case}: state");
+        assert_eq!(
+            broken.thermostat_state(),
+            whole.thermostat_state(),
+            "{case}: chain"
+        );
+        assert_eq!(
+            broken.thermostat_work(),
+            whole.thermostat_work(),
+            "{case}: work"
+        );
+        let generator = |md: &Dynamics<Tether>| {
+            (
+                md.thermostat().and_then(|t| t.rng().cloned()),
+                md.barostat().map(|b| b.rng().clone()),
+            )
+        };
+        assert_eq!(generator(&broken), generator(&whole), "{case}: generators");
+    }
+}
