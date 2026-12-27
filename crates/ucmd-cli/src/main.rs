@@ -16,7 +16,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use ucmd_core::units::{BAR_PER_KJMOL_NM3, PS_PER_FS};
 use ucmd_core::{State, System};
@@ -885,15 +885,7 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
         },
         hardware::describe(s.threads)
     );
-    // A first SIGINT or SIGTERM asks for a graceful stop: finish the step, write the checkpoint,
-    // close the outputs. A second one ends the process at once.
-    let stop = Arc::new(AtomicBool::new(false));
-    let signal = Arc::new(AtomicUsize::new(0));
-    for sig in [SIGINT, SIGTERM] {
-        signal_hook::flag::register_conditional_shutdown(sig, 128 + sig, Arc::clone(&stop))?;
-        signal_hook::flag::register(sig, Arc::clone(&stop))?;
-        signal_hook::flag::register_usize(sig, Arc::clone(&signal), sig as usize)?;
-    }
+    let stop = watch_signals()?;
     let started = Instant::now();
     let outcome = runner::drive(
         &mut dynamics,
@@ -903,13 +895,13 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
         plan.as_ref(),
         &emergency,
         &base,
-        &|| stop.load(Ordering::Relaxed),
+        &|| stop.load(Ordering::Relaxed) != 0,
     );
     for observer in &mut observers {
         observer.finish().map_err(|e| anyhow!("{e}"))?;
     }
     if let runner::Outcome::Stopped { step } = outcome? {
-        let sig = signal.load(Ordering::Relaxed);
+        let sig = stop.load(Ordering::Relaxed);
         let path = plan.as_ref().map_or(&emergency, |p| &p.path);
         eprintln!(
             "stopped by {} after step {step}; the state is in {} (continue with --restart)",
@@ -934,6 +926,35 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
         dynamics.temperature()
     );
     Ok(())
+}
+
+/// Signals this soon after the first belong to the same request. `timeout` sends SIGTERM twice in
+/// a row, to its child and to the process group; the second must not end the run at once.
+const SAME_REQUEST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A first SIGINT or SIGTERM asks for a graceful stop: finish the step, write the checkpoint,
+/// close the outputs. One that comes later than [`SAME_REQUEST`] after it ends the process at
+/// once. The returned value is 0, then the number of the first signal.
+fn watch_signals() -> Result<Arc<AtomicUsize>> {
+    let stop = Arc::new(AtomicUsize::new(0));
+    let request = Arc::clone(&stop);
+    let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM])?;
+    std::thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || {
+            let mut first: Option<Instant> = None;
+            for sig in &mut signals {
+                match first {
+                    None => {
+                        first = Some(Instant::now());
+                        request.store(sig as usize, Ordering::Relaxed);
+                    }
+                    Some(t) if t.elapsed() < SAME_REQUEST => {}
+                    Some(_) => signal_hook::low_level::exit(128 + sig),
+                }
+            }
+        })?;
+    Ok(stop)
 }
 
 /// Current UTC time as RFC 3339 (seconds), without a date library.

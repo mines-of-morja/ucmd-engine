@@ -42,6 +42,33 @@ fn two_atoms() -> System {
     System::new("t", vec![molecule], &[(0, 2)], None, [false; 3]).unwrap()
 }
 
+/// Let `observer` record steps 0..`steps`, without closing it.
+fn record(observer: &mut dyn Observer, steps: u64) {
+    let forces = ForceResult {
+        energy: Some(1.0),
+        forces: vec![Vec3::ZERO; 2],
+        ..ForceResult::default()
+    };
+    let pressure = Some(ucmd_core::Mat3::IDENTITY);
+    for step in 0..steps {
+        observer
+            .observe(&Snapshot {
+                step,
+                time_ps: 0.001 * step as f64,
+                positions: &[Vec3::ZERO, Vec3::X * step as f64],
+                velocities: &[Vec3::ZERO; 2],
+                cell: None,
+                forces: &forces,
+                kinetic_energy: 0.0,
+                temperature_k: 0.0,
+                conserved_energy: Some(1.0),
+                pressure_bar: pressure,
+                molecular_pressure_bar: pressure,
+            })
+            .unwrap();
+    }
+}
+
 #[cfg(feature = "h5md")]
 fn trajectory(path: &std::path::Path, spec_version: &str) -> ucmd_io::H5mdWriter {
     let provenance = ucmd_io::H5mdProvenance {
@@ -77,4 +104,20 @@ fn a_trajectory_names_its_spec_version() {
             .unwrap();
         assert_eq!(version.as_str(), expected);
     }
+}
+
+/// The file on disk is complete after every frame: a copy taken while the writer still runs is
+/// what a hard stop (SIGKILL, the end of a batch job) leaves behind.
+#[cfg(feature = "h5md")]
+#[test]
+fn a_trajectory_is_readable_without_a_clean_end() {
+    let dir = scratch("h5md");
+    let path = dir.join("trajectory.h5");
+    let mut writer = trajectory(&path, "0.2.0");
+    record(&mut writer, 7);
+    let copy = dir.join("copy.h5");
+    std::fs::copy(&path, &copy).unwrap();
+    let reader = ucmd_io::H5mdReader::open(&copy).expect("a file left by a hard stop");
+    assert_eq!(reader.len(), 7);
+    assert_eq!(reader.frame(6).unwrap().positions[1], Vec3::X * 6.0);
 }

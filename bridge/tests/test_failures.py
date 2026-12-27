@@ -1,0 +1,82 @@
+"""What the backend refuses, and what it leaves behind when a run fails or is stopped.
+
+ucmd-engine#11 (signals), #14 (emergency checkpoint), #15 (slabs), #16 (Ewald settings), #17
+(centre-of-mass motion), #18 (NaN in the conformance check) and #25 (thermo columns). The runs
+call `run()` in this process on two water molecules, without the `ucmd` binary.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ucmd_bridge import openmm_backend, outputs
+from ucmd_bridge.model import ModelError, NonbondedSettings, pme_parameters
+from ucmd_bridge.openmm_backend import SAME_REQUEST_S, Stop, conformance, read_checkpoint, run
+from ucmd_bridge.outputs import ThermoWriter
+from ucmd_bridge.package import load
+
+SPEC = Path(os.environ.get("UCMD_SPEC_DIR", Path(__file__).resolve().parents[3] / "spec"))
+needs_fixtures = pytest.mark.skipif(
+    not (SPEC / "fixtures").is_dir(), reason="needs the spec fixtures"
+)
+
+RUN = """\
+spec_version = "0.1.0"
+system = "system.ucsys"
+
+[run]
+integrator = "velocity-verlet"
+timestep_fs = 0.5
+steps = {steps}
+seed = 1
+
+[thermostat]
+kind = "nose-hoover-chain"
+temperature_K = 300.0
+tau_ps = 0.05
+
+[[providers]]
+kind = "force-field"
+coulomb = "direct"
+
+[output]
+directory = "out"
+
+[output.thermo]
+file = "thermo.tsv"
+every = 5
+"""
+CHECKPOINT = '\n[output.checkpoint]\nfile = "checkpoint.ucchk"\nevery = 10\n'
+TRAJECTORY = '\n[output.trajectory]\nfile = "trajectory.h5"\nevery = 30\nvelocities = true\n'
+
+
+@pytest.fixture(autouse=True)
+def restore_signal_handlers():
+    """`Stop` installs its handlers for the life of a process, here the test runner's."""
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    yield
+    for s, handler in before.items():
+        signal.signal(s, handler)
+
+
+def test_signals_in_a_row_are_one_request(monkeypatch) -> None:
+    """`timeout` sends SIGTERM to its child and then to the process group."""
+    now = [100.0]
+    monkeypatch.setattr(openmm_backend.time, "monotonic", lambda: now[0])
+    stop = Stop()
+    signal.raise_signal(signal.SIGTERM)
+    now[0] += 0.5 * SAME_REQUEST_S
+    signal.raise_signal(signal.SIGTERM)
+    assert stop.signal == signal.SIGTERM
+    now[0] += SAME_REQUEST_S
+    with pytest.raises(SystemExit) as end:
+        signal.raise_signal(signal.SIGINT)
+    assert end.value.code == 128 + signal.SIGINT

@@ -367,16 +367,27 @@ def read_checkpoint(path: Path) -> tuple[dict, bytes]:
 # -- the run ------------------------------------------------------------------------------
 
 
+# Signals this soon after the first belong to the same request (as in `ucmd`): `timeout` sends
+# SIGTERM twice in a row, to its child and to the process group.
+SAME_REQUEST_S = 1.0
+
+
 class Stop:
+    """The first SIGINT or SIGTERM asks for a graceful stop; one that comes later than
+    SAME_REQUEST_S after it ends the process at once."""
+
     def __init__(self) -> None:
         self.signal: int | None = None
+        self.since = 0.0
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, self._handle)
 
     def _handle(self, signum, _frame) -> None:
-        if self.signal is not None:  # a second signal: stop at once
+        now = time.monotonic()
+        if self.signal is None:
+            self.signal, self.since = signum, now
+        elif now - self.since >= SAME_REQUEST_S:
             raise SystemExit(128 + signum)
-        self.signal = signum
 
 
 def environment() -> dict:

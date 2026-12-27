@@ -654,7 +654,9 @@ impl Observer for H5mdWriter {
                 .map_or(nan, |(_, v)| *v);
             series.append(step, t, &[value])?;
         }
-        Ok(())
+        // Every frame reaches the file at once, as the thermo rows do: HDF5 keeps its index in
+        // memory, and a file that a hard stop leaves without it cannot be opened at all.
+        self.file.flush().map_err(err("flush"))
     }
 
     fn finish(&mut self) -> Result<(), ObserverError> {
