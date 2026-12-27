@@ -120,9 +120,11 @@ def nose_hoover_chain(dt_ps: float, temperature_k: float, tau_ps: float, chain_l
     _kick(integ, 0.5)
     _drift(integ, constraints)
     _kick(integ, 0.5)
-    _chain(integ, m, 0.5)
     if constraints:
+        # before the chain, so that it does not count velocities along the constraints (E2.5 §2);
+        # its uniform scaling adds none
         integ.addConstrainVelocities()
+    _chain(integ, m, 0.5)
     return integ
 
 

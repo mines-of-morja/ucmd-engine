@@ -635,16 +635,22 @@ def _rigid_water(tmp: Path) -> np.ndarray:
     )
 
 
-def test_constraints_run_on_openmm_like_the_reference_backend(tmp_path: Path) -> None:
+@pytest.mark.parametrize("thermostat", ["none", "nose-hoover-chain"])
+def test_constraints_run_on_openmm_like_the_reference_backend(
+    tmp_path: Path, thermostat: str
+) -> None:
     """E2.5 step 3: OpenMM gets the constraints (RATTLE in the CustomIntegrator). From the same
     start the two backends agree at first, and OpenMM keeps the constraints and the energy."""
     import h5py
 
-    profile = setup_run(tmp_path, "water-2", RIGID_WATER.format(out="out"))
+    text = RIGID_WATER
+    if thermostat != "none":
+        text += f'\n[thermostat]\nkind = "{thermostat}"\ntemperature_K = 300.0\ntau_ps = 0.1\n'
+    profile = setup_run(tmp_path, "water-2", text.format(out="out"))
     pairs = _rigid_water(tmp_path)
     r = ucmd(tmp_path, profile)
     assert r.returncode == 0, r.stderr
-    (tmp_path / "run.toml").write_text(RIGID_WATER.format(out="cpu"))
+    (tmp_path / "run.toml").write_text(text.format(out="cpu"))
     cpu_profile = tmp_path / "cpu.toml"
     cpu_profile.write_text("threads = 1\n")
     c = ucmd(tmp_path, cpu_profile)
@@ -660,7 +666,9 @@ def test_constraints_run_on_openmm_like_the_reference_backend(tmp_path: Path) ->
         f"rigid water: |ΔU| over 200 fs {diff:.2e}, exchanged {exchanged:.2f}, spread {spread:.2e}"
     )
     assert diff < 1e-6
-    assert exchanged > 1.0 and spread < 0.01 * exchanged
+    assert exchanged > 1.0
+    if thermostat == "none":  # K + U is not conserved with a thermostat
+        assert spread < 0.01 * exchanged
     with h5py.File(tmp_path / "out/trajectory.h5") as fh:
         x = fh["particles/all/position/value"][()]
         assert "RATTLE" in fh["parameters/ucmd/backend"].attrs["constraints"]

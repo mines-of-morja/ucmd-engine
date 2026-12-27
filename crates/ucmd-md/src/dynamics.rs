@@ -616,6 +616,23 @@ impl<P: ForceProvider> Dynamics<P> {
             0.5 * dt,
         );
         if !middle && let Some(thermostat) = self.thermostat.as_mut() {
+            // R before O: the half kick leaves velocities along the constraints. A thermostat that
+            // counted their kinetic energy would hold the molecules below its target (E2.5 §2).
+            if !self.constraints.is_empty() {
+                self.constraints
+                    .rattle(
+                        &self.spare_positions,
+                        &mut self.spare_velocities,
+                        &self.masses,
+                        &self.inverse_masses,
+                        cell,
+                        0.5 * dt,
+                    )
+                    .map_err(|source| RunError::Constraint {
+                        step: next_step,
+                        source,
+                    })?;
+            }
             work += thermostat.apply(&mut self.spare_velocities, &self.masses, self.dof, 0.5 * dt);
         }
         if self.config.remove_com_every > 0 && next_step % self.config.remove_com_every == 0 {
