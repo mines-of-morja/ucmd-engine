@@ -616,6 +616,23 @@ impl<P: ForceProvider> Dynamics<P> {
             0.5 * dt,
         );
         if !middle && let Some(thermostat) = self.thermostat.as_mut() {
+            // R before O: the half kick leaves velocities along the constraints. A thermostat that
+            // counted their kinetic energy would hold the molecules below its target (E2.5 §2).
+            if !self.constraints.is_empty() {
+                self.constraints
+                    .rattle(
+                        &self.spare_positions,
+                        &mut self.spare_velocities,
+                        &self.masses,
+                        &self.inverse_masses,
+                        cell,
+                        0.5 * dt,
+                    )
+                    .map_err(|source| RunError::Constraint {
+                        step: next_step,
+                        source,
+                    })?;
+            }
             work += thermostat.apply(&mut self.spare_velocities, &self.masses, self.dof, 0.5 * dt);
         }
         if self.config.remove_com_every > 0 && next_step % self.config.remove_com_every == 0 {
@@ -2015,6 +2032,104 @@ mod tests {
              would give {lost:.0} kJ/mol"
         );
         assert!(worst < 0.01 * lost, "{worst} against {lost} kJ/mol");
+    }
+
+    /// Harmonic traps at fixed sites, one per atom.
+    struct Traps {
+        k: f64,
+        sites: Vec<Vec3>,
+    }
+
+    impl ForceProvider for Traps {
+        fn name(&self) -> &str {
+            "traps"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                periodic: false,
+                virial: false,
+                energy_terms: false,
+                deterministic: true,
+            }
+        }
+        fn initialize(&mut self, _: &System) -> Result<(), ForceError> {
+            Ok(())
+        }
+        fn evaluate(
+            &mut self,
+            x: &[Vec3],
+            _: Option<&Cell>,
+            _: &EvalRequest,
+            out: &mut ForceResult,
+        ) -> Result<(), ForceError> {
+            let mut energy = 0.0;
+            for ((f, r), s) in out.forces.iter_mut().zip(x).zip(&self.sites) {
+                energy += 0.5 * self.k * (*r - *s).length_squared();
+                *f = -self.k * (*r - *s);
+            }
+            out.energy = Some(energy);
+            Ok(())
+        }
+    }
+
+    /// CSVR and the Nosé–Hoover chain hold ⟨K⟩ = N_f k_BT/2 of constrained molecules when forces
+    /// pull along the constraints. The last half kick leaves velocities along the constraints; a
+    /// thermostat that acts before R counts their kinetic energy, which R then removes, and the
+    /// liquid settles below the target by half of it (E2.5 §2). The traps sit 1.3 d apart, so they
+    /// stretch each dimer: with O before R both thermostats read about 7 % too low here.
+    #[test]
+    fn end_of_step_thermostats_hold_the_temperature_of_constrained_molecules() {
+        use crate::random::{STREAM_THERMOSTAT, STREAM_VELOCITIES, stream};
+        use crate::thermostat::{Csvr, NoseHooverChain};
+        use crate::velocities::maxwell_boltzmann;
+        let (n, d, t, tau, dt) = (64, 0.12, 300.0, 0.1, 0.002);
+        let masses = [12.0, 16.0];
+        let system = rigid_system(&masses, &[(0, 1, d)], n, [false; 3]);
+        let mut rng = stream(71, STREAM_VELOCITIES);
+        let (mut x, mut sites) = (Vec::new(), Vec::new());
+        for k in 0..n {
+            let c = Vec3::new((k % 8) as f64, (k / 8) as f64, 0.0) * 0.5;
+            let u = unit(&mut rng);
+            for s in [0.5, -0.5] {
+                x.push(c + u * (s * d));
+                sites.push(c + u * (1.3 * s * d));
+            }
+        }
+        let v0 = maxwell_boltzmann(system.masses(), t, 5.0 * n as f64, false, &mut rng);
+        let thermostats: [Box<dyn Thermostat>; 2] = [
+            Box::new(Csvr::new(t, tau, stream(72, STREAM_THERMOSTAT))),
+            Box::new(NoseHooverChain::new(t, tau, 3)),
+        ];
+        for thermostat in thermostats {
+            let name = thermostat.name().to_string();
+            let mut md = Dynamics::new(
+                &system,
+                Traps {
+                    k: 2.0e5,
+                    sites: sites.clone(),
+                },
+                State::new(x.clone(), Some(v0.clone()), None),
+                DynamicsConfig::nve(dt),
+                Some(thermostat),
+            )
+            .unwrap();
+            md.run(5000, |_| {}).unwrap();
+            let mut temps = Vec::new();
+            md.run(80_000, |m| temps.push(m.temperature())).unwrap();
+            let blocks: Vec<f64> = temps
+                .chunks_exact(temps.len() / 20)
+                .map(|c| c.iter().sum::<f64>() / c.len() as f64)
+                .collect();
+            let mean = blocks.iter().sum::<f64>() / 20.0;
+            let error =
+                (blocks.iter().map(|b| (b - mean).powi(2)).sum::<f64>() / (20.0 * 19.0)).sqrt();
+            eprintln!("constrained dimers, {name}: T {mean:.2} ± {error:.2} K (target {t})");
+            assert!(error < 1.5, "{name}: the run is too short, ± {error} K");
+            assert!(
+                (mean - t).abs() < 4.0 * error + 0.5,
+                "{name}: T {mean} ± {error} K, target {t}"
+            );
+        }
     }
 
     #[test]

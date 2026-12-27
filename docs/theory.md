@@ -610,8 +610,12 @@ thermostat applied for $\Delta t/2$.
 **Velocity Verlet** (NVE, CSVR or Nosé–Hoover chain):
 
 ```
-[O(½)]  B(½)  A(1)  [S]  [P]  F  B(½)  [O(½)]  [COM]  [R]
+[O(½)]  B(½)  A(1)  [S]  [P]  F  B(½)  [R]  [O(½)]  [COM]  [R]
 ```
+
+The first R acts only with both constraints and a thermostat. The half kick leaves velocities along
+the constraints; without that R the thermostat would count their kinetic energy $K_c$, which the last
+R then removes, and hold the molecules at about $\langle K\rangle=\tfrac12N_fk_BT-\tfrac12\langle K_c\rangle$.
 
 **Langevin BAOAB** (Leimkuhler & Matthews 2013, 2016):
 
