@@ -19,6 +19,66 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+const RUN: &str = r#"spec_version = "0.1.0"
+system = "system.ucsys"
+
+[run]
+integrator = "velocity-verlet"
+timestep_fs = 2.0
+steps = 10
+seed = 1
+
+[velocities]
+generate = "maxwell-boltzmann"
+temperature_K = 300.0
+
+[thermostat]
+kind = "csvr"
+temperature_K = 300.0
+tau_ps = 0.5
+
+[barostat]
+kind = "c-rescale"
+pressure_bar = 1.0
+tau_ps = 2.0
+compressibility_per_bar = 4.5e-5
+
+[[providers]]
+kind = "force-field"
+cutoff_nm = 0.9
+"#;
+
+fn load(name: &str, text: &str) -> Result<RunConfig, String> {
+    let path = scratch(name).join("run.toml");
+    std::fs::write(&path, text).unwrap();
+    load_run_config(&path).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_setting_that_is_not_finite_is_refused() {
+    load("finite", RUN).unwrap();
+    for (k, line) in [
+        "timestep_fs = 2.0",
+        "generate = \"maxwell-boltzmann\"\ntemperature_K = 300.0",
+        "kind = \"csvr\"\ntemperature_K = 300.0",
+        "tau_ps = 0.5",
+        "pressure_bar = 1.0",
+        "tau_ps = 2.0",
+        "compressibility_per_bar = 4.5e-5",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(RUN.matches(line).count(), 1, "{line}");
+        let (key, _) = line.rsplit_once(" = ").unwrap();
+        for value in ["inf", "nan"] {
+            let text = RUN.replace(line, &format!("{key} = {value}"));
+            let result = load(&format!("finite-{k}-{value}"), &text);
+            assert!(result.is_err(), "{key} = {value} was accepted");
+        }
+    }
+}
+
 #[cfg(feature = "h5md")]
 fn two_atoms() -> System {
     let atom = AtomTemplate {
