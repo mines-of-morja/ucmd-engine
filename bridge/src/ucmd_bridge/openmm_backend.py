@@ -607,6 +607,8 @@ def run(args: argparse.Namespace) -> int:
             cpu = args.platform if args.platform == "Reference" else "CPU"
             start = relax_drudes(system, top, start_positions(top, start), cpu, top.cell_nm)
         context.setPositions(start)
+        # The centre of mass starts at rest in every run, also where `remove_com_every = 0` lets
+        # Langevin dynamics move it later (run-config.md; `ucmd` does the same).
         if plan.velocities is not None:
             context.setVelocitiesToTemperature(
                 float(plan.velocities["temperature_K"]), plan.seed % 2**31
@@ -615,18 +617,16 @@ def run(args: argparse.Namespace) -> int:
                 v = context.getState(getVelocities=True).getVelocities(asNumpy=True)  # mass of
                 v = np.asarray(v.value_in_unit(unit.nanometer / unit.picosecond))  # each pair
                 v = atom_velocities(top, masses, v)
-                if com_removed:
-                    v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
+                v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
                 context.setVelocities(start_velocities(top, v))
-            elif com_removed:
+            else:
                 v = context.getState(getVelocities=True).getVelocities(asNumpy=True)
                 v = v.value_in_unit(unit.nanometer / unit.picosecond)
                 v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
                 context.setVelocities(v)
         elif top.velocities_nm_ps is not None:
             v = top.velocities_nm_ps
-            if com_removed:  # as `ucmd` does: N_dof leaves the centre of mass out
-                v = v - (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
+            v = v - (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
             context.setVelocities(v if top.drude is None else start_velocities(top, v))
         if constrained:  # the start on the constraints, as the reference backend (E2.5)
             context.applyConstraints(constraint_tolerance)
