@@ -92,7 +92,11 @@ fn two_providers_with_one_name_are_refused() {
     );
     let twice = second("") + "\n[[providers]]\nkind = \"harmonic-tether\"\nk_kjmol_nm2 = 2.0\n";
     assert!(load("names-default", &twice).is_err());
-    load("names-given", &(twice + "name = \"second\"\n")).unwrap();
+    load("names-given", &(twice.clone() + "name = \"second\"\n")).unwrap();
+    // E_SCHEMA comes before E_INCOMPATIBLE (spec/run-config.md §3)
+    let both = twice + "[output.thermo]\nfile = \"thermo.tsv\"\nevery = 0\n";
+    let error = load("names-and-schema", &both).unwrap_err();
+    assert!(error.contains("E_SCHEMA"), "{error}");
 }
 
 #[cfg(feature = "h5md")]

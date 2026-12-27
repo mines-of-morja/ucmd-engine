@@ -171,6 +171,27 @@ def test_package_velocities_lose_their_centre_of_mass_motion(tmp_path: Path) -> 
     np.testing.assert_allclose(frames[0], expected, atol=1e-12)
 
 
+@needs_fixtures
+@pytest.mark.parametrize("generated", [False, True], ids=["package", "generated"])
+def test_langevin_runs_start_with_the_centre_of_mass_at_rest(tmp_path: Path, generated) -> None:
+    """`remove_com_every = 0`, the default, removes the drift once at the start (run-config.md)."""
+    import h5py
+
+    text = RUN.format(steps=30).replace("velocity-verlet", "langevin-baoab")
+    text = text.replace("nose-hoover-chain", "langevin").replace(
+        "tau_ps = 0.05", "friction_per_ps = 1.0"
+    )
+    if generated:
+        text += '\n[velocities]\ngenerate = "maxwell-boltzmann"\ntemperature_K = 300.0\n'
+    v = np.random.default_rng(1).normal(scale=0.5, size=(6, 3)) + np.array([2.0, 0.0, 0.0])
+    assert run(water(tmp_path, text + TRAJECTORY, None if generated else v)) == 0
+    with h5py.File(tmp_path / "out/trajectory.h5") as fh:
+        first = fh["particles/all/velocity/value"][0]
+        m = fh["particles/all/mass"][()]
+    assert np.abs(first).max() > 0.01
+    assert np.abs((m[:, None] * first).sum(0) / m.sum()).max() < 1e-10
+
+
 class _State:
     def __init__(self, energy: float, forces: np.ndarray) -> None:
         self.energy, self.forces = energy, forces
@@ -218,6 +239,15 @@ def test_nan_does_not_pass_the_conformance_check(tmp_path: Path) -> None:
     for energy, forces in [(-1.0, one_nan), (np.nan, good), (-1.1, good), (-1.0, 1.1 * good)]:
         with pytest.raises(ModelError, match="conformance check failed"):
             conformance(_Context(energy, forces), tmp_path, unit, "double")
+    # a system without forces has no scale for the relative difference
+    none = np.zeros((4, 3))
+    np.save(tmp_path / "forces.npy", none)
+    assert conformance(_Context(-1.0, none), tmp_path, unit, "double")[
+        "conformance_force_relative"
+    ] == 0.0  # fmt: skip
+    for forces in (1e-3 * good, 0.0 * one_nan):
+        with pytest.raises(ModelError, match="conformance check failed"):
+            conformance(_Context(-1.0, forces), tmp_path, unit, "double")
 
 
 @pytest.mark.parametrize(
