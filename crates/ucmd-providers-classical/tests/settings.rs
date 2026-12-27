@@ -134,3 +134,84 @@ fn ewald_parameters_out_of_range_are_refused() {
     })
     .unwrap();
 }
+
+/// The strongest skew the reduced form allows.
+fn skewed() -> Cell {
+    Cell::new(
+        [[2.0, 0.0, 0.0], [1.0, 2.0, 0.0], [1.0, 1.0, 2.0]],
+        [true; 3],
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_ewald_range_holds_every_k_vector_inside_the_cutoff() {
+    let (alpha, tolerance) = (3.0, 1e-5);
+    let k_cut = 2.0 * alpha * f64::sqrt(-f64::ln(tolerance));
+    let cubic = Cell::new(
+        [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]],
+        [true; 3],
+    )
+    .unwrap();
+    for cell in [cubic, skewed()] {
+        let kmax = ewald_kmax(&cell, alpha, tolerance);
+        let [a, b, c] = cell.rows();
+        let volume = a.dot(b.cross(c));
+        let reciprocal = [b.cross(c), c.cross(a), a.cross(b)].map(|v| v * (2.0 * PI / volume));
+        let mut reached = [0u32; 3];
+        for m0 in -40i32..=40 {
+            for m1 in -40i32..=40 {
+                for m2 in -40i32..=40 {
+                    let k = reciprocal[0] * f64::from(m0)
+                        + reciprocal[1] * f64::from(m1)
+                        + reciprocal[2] * f64::from(m2);
+                    if k.length() <= k_cut {
+                        for (r, m) in reached.iter_mut().zip([m0, m1, m2]) {
+                            *r = (*r).max(m.unsigned_abs());
+                        }
+                    }
+                }
+            }
+        }
+        for d in 0..3 {
+            assert!(
+                reached[d] <= kmax[d],
+                "needs {reached:?}, the range is {kmax:?}"
+            );
+            assert!(
+                kmax[d] <= reached[d] + 2,
+                "needs {reached:?}, the range is {kmax:?}"
+            );
+        }
+    }
+}
+
+/// Forces with the default range against a range far beyond it, in a skewed cell.
+#[test]
+fn ewald_forces_in_a_skewed_cell_are_converged() {
+    let system = ions(1.0, [true; 3]);
+    let x = [Vec3::new(0.1, 0.2, 0.3), Vec3::new(0.9, 0.75, 1.1)];
+    let forces = |ewald_kmax| {
+        let mut provider = Nonbonded::new(
+            "nb",
+            NonbondedConfig {
+                cutoff_nm: Some(0.65),
+                coulomb: Some(CoulombMethod::Ewald),
+                ewald_kmax,
+                neighbor_skin_nm: 0.05,
+                ..NonbondedConfig::default()
+            },
+        );
+        provider.initialize(&system).unwrap();
+        let mut out = ForceResult::default();
+        provider
+            .evaluate(&x, Some(&skewed()), &EvalRequest::everything(), &mut out)
+            .unwrap();
+        out.forces
+    };
+    let (default, converged) = (forces(None), forces(Some([40; 3])));
+    for (a, b) in default.iter().zip(&converged) {
+        let error = (*a - *b).length() / b.length();
+        assert!(error < 1e-6, "relative force error {error:e}");
+    }
+}

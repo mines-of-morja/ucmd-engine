@@ -783,9 +783,10 @@ impl ForceProvider for Nonbonded {
 /// k vectors is below `tolerance`.
 pub fn ewald_kmax(cell: &Cell, alpha: f64, tolerance: f64) -> [u32; 3] {
     let k_cut = 2.0 * alpha * libm::sqrt(-libm::log(tolerance));
-    // |k| along reciprocal direction i is 2π m / height_i.
-    cell.heights()
-        .map(|h| libm::ceil(k_cut * h / (2.0 * PI)) as u32)
+    // m_i = k·a_i / 2π, so |k| ≤ k_cut reaches up to |m_i| = k_cut |a_i| / 2π. The cell heights
+    // give the same only for orthorhombic cells; in skewed ones they are shorter.
+    cell.rows()
+        .map(|a| libm::ceil(k_cut * a.length() / (2.0 * PI)) as u32)
 }
 
 /// Classic Ewald reciprocal sum: energy and virial; forces are added to `forces`.
