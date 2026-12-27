@@ -711,6 +711,11 @@ def run(args: argparse.Namespace) -> int:
                 traj.record_restart({"step": restart_step, "forced": bool(args.force),
                                      "engine_version": provenance["engine_version"]})  # fmt: skip
     ckpt_path = plan.out_dir / plan.checkpoint["file"] if plan.checkpoint else None
+    emergency_path = (  # the names `ucmd` uses
+        ckpt_path.with_suffix(".emergency.ucchk")
+        if ckpt_path is not None
+        else plan.out_dir / "emergency.ucchk"
+    )
     every = {
         "thermo": int(plan.thermo["every"]) if plan.thermo else 0,
         "trajectory": int(plan.trajectory["every"]) if plan.trajectory else 0,
@@ -831,7 +836,9 @@ def run(args: argparse.Namespace) -> int:
                 # for an emergency checkpoint: the state and its own step and labels
                 last_good[0] = (meta(), context.createCheckpoint())
         if ckpt_path and every["checkpoint"] and s % every["checkpoint"] == 0 and s > 0:
-            write_checkpoint(ckpt_path, meta(), context.createCheckpoint())
+            if last_good[0][0]["step"] != s:
+                last_good[0] = (meta(), context.createCheckpoint())
+            write_checkpoint(ckpt_path, *last_good[0])
 
     print(
         f"ucmd-openmm {__version__} (OpenMM {mm.__version__}, {args.platform} {args.precision}, "
@@ -861,12 +868,17 @@ def run(args: argparse.Namespace) -> int:
             step = nxt
             observe(step, last_good)
     except Exception as exc:  # OpenMM reports NaN coordinates etc. as exceptions
-        if ckpt_path is not None:
-            write_checkpoint(ckpt_path.with_suffix(".emergency.ucchk"), *last_good[0])
-        print(f"error: the OpenMM backend failed after step {step}: {exc}", file=sys.stderr)
+        write_checkpoint(emergency_path, *last_good[0])
+        print(
+            f"error: the OpenMM backend failed after step {step}: {exc}; the state of step "
+            f"{last_good[0][0]['step']} is in {emergency_path}",
+            file=sys.stderr,
+        )
         status = 1
-    if status == 0 and ckpt_path is not None:
-        write_checkpoint(ckpt_path, meta(), context.createCheckpoint())
+    # a stopped run always leaves its state, also without an [output.checkpoint] table
+    final_path = ckpt_path or (emergency_path if stop.signal is not None else None)
+    if status == 0 and final_path is not None:
+        write_checkpoint(final_path, meta(), context.createCheckpoint())
     for w in (thermo, traj, diagnostics):
         if w is not None:
             w.close()
@@ -874,7 +886,7 @@ def run(args: argparse.Namespace) -> int:
     done = step - first
     rate = done * plan.dt_ps / elapsed * 86400 / 1000 if elapsed > 0 else 0.0
     if stop.signal is not None and status == 0:
-        print(f"stopped by signal after step {step}; the state is in {ckpt_path}", file=sys.stderr)
+        print(f"stopped by signal after step {step}; the state is in {final_path}", file=sys.stderr)
         return 128 + stop.signal
     print(
         f"identity: {tracker.exchanges} molecule labels corrected (worst match ratio "

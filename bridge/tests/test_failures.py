@@ -81,6 +81,63 @@ def water(tmp: Path, text: str, velocities: np.ndarray | None = None) -> argpars
     )  # fmt: skip
 
 
+def at_step(monkeypatch: pytest.MonkeyPatch, step: int, action) -> None:
+    """Call `action` when the thermo row of `step` is due."""
+    write = ThermoWriter.write
+
+    def patched(self, row: dict) -> None:
+        if row["step"] == step:
+            action()
+        write(self, row)
+
+    monkeypatch.setattr(outputs.ThermoWriter, "write", patched)
+
+
+def fail() -> None:
+    raise RuntimeError("Particle coordinate is NaN")
+
+
+@needs_fixtures
+@pytest.mark.parametrize(
+    ("tables", "file", "step"),
+    [
+        (CHECKPOINT, "checkpoint.emergency.ucchk", 90),
+        (CHECKPOINT + TRAJECTORY, "checkpoint.emergency.ucchk", 90),
+        (TRAJECTORY, "emergency.ucchk", 90),
+        ("", "emergency.ucchk", 0),
+    ],
+)
+def test_a_failed_run_leaves_its_last_kept_state(
+    tmp_path: Path, monkeypatch, capsys, tables: str, file: str, step: int
+) -> None:
+    """The newest of the checkpoints and trajectory frames, in every combination of outputs."""
+    args = water(tmp_path, RUN.format(steps=200) + tables)
+    at_step(monkeypatch, 95, fail)
+    assert run(args) == 1
+    meta, _blob = read_checkpoint(tmp_path / "out" / file)
+    assert meta["step"] == step
+    message = capsys.readouterr().err
+    assert f"the state of step {step} is in" in message and file in message
+
+
+@needs_fixtures
+def test_a_stopped_run_without_a_checkpoint_table_keeps_its_state(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    args = water(tmp_path, RUN.format(steps=200))
+    at_step(monkeypatch, 95, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    assert run(args) == 128 + signal.SIGTERM
+    stopped = tmp_path / "out/emergency.ucchk"
+    assert read_checkpoint(stopped)[0]["step"] == 95
+    assert "emergency.ucchk" in capsys.readouterr().err
+
+    rows = (tmp_path / "out/thermo.tsv").read_text()
+    args.restart = str(stopped)
+    monkeypatch.undo()
+    assert run(args) == 0
+    assert (tmp_path / "out/thermo.tsv").read_text().startswith(rows)
+
+
 def test_signals_in_a_row_are_one_request(monkeypatch) -> None:
     """`timeout` sends SIGTERM to its child and then to the process group."""
     now = [100.0]
