@@ -43,6 +43,9 @@ pub trait Thermostat: Send {
         }
     }
 
+    /// A copy with the same internal state and generator: a step that fails puts it back.
+    fn boxed_clone(&self) -> Box<dyn Thermostat>;
+
     /// True for a thermostat that acts once per step between the two half drifts (Langevin
     /// BAOAB), instead of for half a step before and after velocity Verlet.
     fn acts_in_the_middle(&self) -> bool {
@@ -57,6 +60,7 @@ pub trait Thermostat: Send {
 ///
 /// with c = exp(−Δt/τ), K̄ = N_f k_B T / 2, R₁ ~ N(0, 1) and S ~ χ²(N_f − 1); the velocities are
 /// scaled by √(K'/K) (GROMACS convention: positive factor).
+#[derive(Clone)]
 pub struct Csvr {
     temperature_k: f64,
     tau_ps: f64,
@@ -75,6 +79,10 @@ impl Csvr {
 }
 
 impl Thermostat for Csvr {
+    fn boxed_clone(&self) -> Box<dyn Thermostat> {
+        Box::new(self.clone())
+    }
+
     fn name(&self) -> &str {
         "csvr"
     }
@@ -118,6 +126,7 @@ fn suzuki_yoshida5() -> [f64; 5] {
 /// after velocity Verlet, with five-stage, fourth-order Suzuki–Yoshida weights. Thermostat masses
 /// Q₁ = N_f k_B T τ² and Q_j = k_B T τ² (j ≥ 2), as LAMMPS's `fix nvt` with Tdamp = τ. The
 /// conserved quantity is H = K + U + Σ ½Q_j v_j² + N_f k_B T ξ₁ + k_B T Σ_{j≥2} ξ_j.
+#[derive(Clone)]
 pub struct NoseHooverChain {
     temperature_k: f64,
     tau_ps: f64,
@@ -145,6 +154,10 @@ impl NoseHooverChain {
 }
 
 impl Thermostat for NoseHooverChain {
+    fn boxed_clone(&self) -> Box<dyn Thermostat> {
+        Box::new(self.clone())
+    }
+
     fn name(&self) -> &str {
         "nose-hoover-chain"
     }
@@ -231,6 +244,7 @@ impl Thermostat for NoseHooverChain {
 /// Matthews, Appl. Math. Res. Express 2013, 34): v ← c·v + √((1 − c²) k_B T / m)·R with
 /// c = exp(−γΔt). It acts once per step between the half drifts. The returned work (the heat
 /// exchanged) makes K + U − Σ work the monitored quantity.
+#[derive(Clone)]
 pub struct Langevin {
     temperature_k: f64,
     friction_per_ps: f64,
@@ -249,6 +263,10 @@ impl Langevin {
 }
 
 impl Thermostat for Langevin {
+    fn boxed_clone(&self) -> Box<dyn Thermostat> {
+        Box::new(self.clone())
+    }
+
     fn name(&self) -> &str {
         "langevin"
     }

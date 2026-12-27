@@ -63,7 +63,13 @@ class ThermoWriter:
             self.columns += DRUDE_COLUMNS
         if restart_step is not None and path.is_file():
             kept = []
+            header = "# " + "\t".join(self.columns)
             for line in path.read_text().splitlines(keepends=True):
+                if line.startswith("#") and line.rstrip("\n") != header:
+                    raise ModelError(
+                        f"thermo table: {path} has other columns than this run writes; keep the "
+                        "settings of [output.thermo] or give it another file name"
+                    )
                 if line.startswith("#") or int(float(line.split("\t", 1)[0])) <= restart_step:
                     kept.append(line)
             path.write_text("".join(kept))

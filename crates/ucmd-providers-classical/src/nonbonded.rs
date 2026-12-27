@@ -164,6 +164,10 @@ pub struct Nonbonded {
     chunks: Vec<PairSums>,
 }
 
+/// Why a partially periodic system gets no LJ tail correction.
+pub(crate) const SLAB_TAIL: &str = "the dispersion correction assumes a homogeneous fluid and \
+    needs a fully periodic system";
+
 /// Most chunks the pair loop is cut into.
 const MAX_CHUNKS: usize = 64;
 /// Fewest pairs per chunk (counting every pair of the rows), so small systems are not cut into
@@ -467,10 +471,18 @@ impl ForceProvider for Nonbonded {
             }
             _ => {}
         }
-        if !(c.neighbor_skin_nm >= 0.0 && c.ewald_tolerance > 0.0 && c.ewald_tolerance < 1.0) {
+        // α = √(−ln(2·tol))/r_c is 0 at tol = 0.5 and not a number above it
+        if !(c.neighbor_skin_nm >= 0.0 && c.ewald_tolerance > 0.0 && c.ewald_tolerance < 0.5) {
             return Err(ForceError::InvalidInput(
-                "neighbor_skin_nm must be ≥ 0 and 0 < ewald_tolerance < 1".into(),
+                "neighbor_skin_nm must be ≥ 0 and 0 < ewald_tolerance < 0.5".into(),
             ));
+        }
+        if let Some(alpha) = c.ewald_alpha_per_nm
+            && !(alpha.is_finite() && alpha > 0.0)
+        {
+            return Err(ForceError::InvalidInput(format!(
+                "ewald_alpha_per_nm must be > 0, not {alpha}"
+            )));
         }
         let ff = system.forcefield.as_ref().ok_or_else(|| {
             ForceError::InvalidInput("nonbonded terms need a parameterized package".into())
@@ -485,6 +497,20 @@ impl ForceProvider for Nonbonded {
         self.n_types = classes.len();
         self.type_of = class_of;
         let particles = Particles::new(system, charges);
+        // The reciprocal sum and the tail correction hold for three periodic directions only: in a
+        // slab they would add images along the open direction. Without charges the sum is zero.
+        if periodic && !system.periodicity.iter().all(|&p| p) {
+            if self.method != CoulombMethod::Direct && particles.charges.iter().any(|&q| q != 0.0) {
+                return Err(ForceError::Unsupported(
+                    "Ewald and PME need a fully periodic system; partially periodic ones (slabs) \
+                     are not supported"
+                        .into(),
+                ));
+            }
+            if c.dispersion_correction {
+                return Err(ForceError::Unsupported(SLAB_TAIL.into()));
+            }
+        }
         self.charges = particles.charges;
         self.topology = particles.topology;
         self.drude = DrudeTerms::new(system, &self.topology, c.neighbor_skin_nm)?;
@@ -757,9 +783,10 @@ impl ForceProvider for Nonbonded {
 /// k vectors is below `tolerance`.
 pub fn ewald_kmax(cell: &Cell, alpha: f64, tolerance: f64) -> [u32; 3] {
     let k_cut = 2.0 * alpha * libm::sqrt(-libm::log(tolerance));
-    // |k| along reciprocal direction i is 2π m / height_i.
-    cell.heights()
-        .map(|h| libm::ceil(k_cut * h / (2.0 * PI)) as u32)
+    // m_i = k·a_i / 2π, so |k| ≤ k_cut reaches up to |m_i| = k_cut |a_i| / 2π. The cell heights
+    // give the same only for orthorhombic cells; in skewed ones they are shorter.
+    cell.rows()
+        .map(|a| libm::ceil(k_cut * a.length() / (2.0 * PI)) as u32)
 }
 
 /// Classic Ewald reciprocal sum: energy and virial; forces are added to `forces`.

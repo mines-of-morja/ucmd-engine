@@ -122,11 +122,14 @@ impl<P: ForceProvider> ForceProvider for Guarded<P> {
 /// A named child of a [`Composite`].
 struct Child {
     name: String,
-    provider: Box<dyn ForceProvider>,
+    provider: Guarded<Box<dyn ForceProvider>>,
     buffer: ForceResult,
 }
 
 /// The sum of several providers; energy terms are prefixed with `<child name>/`.
+///
+/// Every child is checked by its own [`Guarded`]: in the sum, a missing energy or virial or a
+/// short force array would look like a zero contribution (invariants 6 and 7).
 pub struct Composite {
     name: String,
     children: Vec<Child>,
@@ -145,7 +148,7 @@ impl Composite {
     pub fn push(&mut self, name: impl Into<String>, provider: Box<dyn ForceProvider>) {
         self.children.push(Child {
             name: name.into(),
-            provider,
+            provider: Guarded::new(provider),
             buffer: ForceResult::default(),
         });
     }
@@ -202,7 +205,13 @@ impl ForceProvider for Composite {
             child.buffer.reset(n);
             child
                 .provider
-                .evaluate(positions, cell, request, &mut child.buffer)?;
+                .evaluate(positions, cell, request, &mut child.buffer)
+                .map_err(|e| match e {
+                    ForceError::Contract(what) => {
+                        ForceError::Contract(format!("{}: {what}", child.name))
+                    }
+                    other => other,
+                })?;
             for (total, f) in out.forces.iter_mut().zip(&child.buffer.forces) {
                 *total += *f;
             }

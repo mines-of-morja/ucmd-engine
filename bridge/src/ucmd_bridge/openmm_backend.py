@@ -368,16 +368,27 @@ def read_checkpoint(path: Path) -> tuple[dict, bytes]:
 # -- the run ------------------------------------------------------------------------------
 
 
+# Signals this soon after the first belong to the same request (as in `ucmd`): `timeout` sends
+# SIGTERM twice in a row, to its child and to the process group.
+SAME_REQUEST_S = 1.0
+
+
 class Stop:
+    """The first SIGINT or SIGTERM asks for a graceful stop; one that comes later than
+    SAME_REQUEST_S after it ends the process at once."""
+
     def __init__(self) -> None:
         self.signal: int | None = None
+        self.since = 0.0
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, self._handle)
 
     def _handle(self, signum, _frame) -> None:
-        if self.signal is not None:  # a second signal: stop at once
+        now = time.monotonic()
+        if self.signal is None:
+            self.signal, self.since = signum, now
+        elif now - self.since >= SAME_REQUEST_S:
             raise SystemExit(128 + signum)
-        self.signal = signum
 
 
 def environment() -> dict:
@@ -413,7 +424,9 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
     forces = state.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
     e_ref = float(ref["energy_kjmol"])
     de = abs(energy - e_ref) / max(abs(e_ref), 1.0)
-    df = float(np.abs(forces - forces_ref).max() / np.abs(forces_ref).max())
+    worst, largest = np.abs(forces - forces_ref).max(), np.abs(forces_ref).max()
+    with np.errstate(divide="ignore"):  # no force in the reference: only the same forces agree
+        df = float(worst / largest) if worst != 0.0 else 0.0
     result = {
         "conformance_energy_relative": de,
         "conformance_force_relative": df,
@@ -423,7 +436,8 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
     }
     force_tolerance = FORCE_TOLERANCE.get(precision) or ref["tolerance_force_relative"]
     result["conformance_force_tolerance"] = force_tolerance
-    if de > ref["tolerance_energy_relative"] or df > force_tolerance:
+    # written so that NaN fails: every comparison with it is false
+    if not (de <= ref["tolerance_energy_relative"] and df <= force_tolerance):
         raise ModelError(
             f"conformance check failed: energy {energy:.6f} vs {e_ref:.6f} kJ/mol "
             f"(relative {de:.1e}, tolerance {ref['tolerance_energy_relative']:.0e}), "
@@ -593,6 +607,8 @@ def run(args: argparse.Namespace) -> int:
             cpu = args.platform if args.platform == "Reference" else "CPU"
             start = relax_drudes(system, top, start_positions(top, start), cpu, top.cell_nm)
         context.setPositions(start)
+        # The centre of mass starts at rest in every run, also where `remove_com_every = 0` lets
+        # Langevin dynamics move it later (run-config.md; `ucmd` does the same).
         if plan.velocities is not None:
             context.setVelocitiesToTemperature(
                 float(plan.velocities["temperature_K"]), plan.seed % 2**31
@@ -601,16 +617,16 @@ def run(args: argparse.Namespace) -> int:
                 v = context.getState(getVelocities=True).getVelocities(asNumpy=True)  # mass of
                 v = np.asarray(v.value_in_unit(unit.nanometer / unit.picosecond))  # each pair
                 v = atom_velocities(top, masses, v)
-                if com_removed:
-                    v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
+                v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
                 context.setVelocities(start_velocities(top, v))
-            elif com_removed:
+            else:
                 v = context.getState(getVelocities=True).getVelocities(asNumpy=True)
                 v = v.value_in_unit(unit.nanometer / unit.picosecond)
                 v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
                 context.setVelocities(v)
         elif top.velocities_nm_ps is not None:
             v = top.velocities_nm_ps
+            v = v - (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
             context.setVelocities(v if top.drude is None else start_velocities(top, v))
         if constrained:  # the start on the constraints, as the reference backend (E2.5)
             context.applyConstraints(constraint_tolerance)
@@ -698,6 +714,11 @@ def run(args: argparse.Namespace) -> int:
                 traj.record_restart({"step": restart_step, "forced": bool(args.force),
                                      "engine_version": provenance["engine_version"]})  # fmt: skip
     ckpt_path = plan.out_dir / plan.checkpoint["file"] if plan.checkpoint else None
+    emergency_path = (  # the names `ucmd` uses
+        ckpt_path.with_suffix(".emergency.ucchk")
+        if ckpt_path is not None
+        else plan.out_dir / "emergency.ucchk"
+    )
     every = {
         "thermo": int(plan.thermo["every"]) if plan.thermo else 0,
         "trajectory": int(plan.trajectory["every"]) if plan.trajectory else 0,
@@ -818,7 +839,9 @@ def run(args: argparse.Namespace) -> int:
                 # for an emergency checkpoint: the state and its own step and labels
                 last_good[0] = (meta(), context.createCheckpoint())
         if ckpt_path and every["checkpoint"] and s % every["checkpoint"] == 0 and s > 0:
-            write_checkpoint(ckpt_path, meta(), context.createCheckpoint())
+            if last_good[0][0]["step"] != s:
+                last_good[0] = (meta(), context.createCheckpoint())
+            write_checkpoint(ckpt_path, *last_good[0])
 
     print(
         f"ucmd-openmm {__version__} (OpenMM {mm.__version__}, {args.platform} {args.precision}, "
@@ -848,12 +871,17 @@ def run(args: argparse.Namespace) -> int:
             step = nxt
             observe(step, last_good)
     except Exception as exc:  # OpenMM reports NaN coordinates etc. as exceptions
-        if ckpt_path is not None:
-            write_checkpoint(ckpt_path.with_suffix(".emergency.ucchk"), *last_good[0])
-        print(f"error: the OpenMM backend failed after step {step}: {exc}", file=sys.stderr)
+        write_checkpoint(emergency_path, *last_good[0])
+        print(
+            f"error: the OpenMM backend failed after step {step}: {exc}; the state of step "
+            f"{last_good[0][0]['step']} is in {emergency_path}",
+            file=sys.stderr,
+        )
         status = 1
-    if status == 0 and ckpt_path is not None:
-        write_checkpoint(ckpt_path, meta(), context.createCheckpoint())
+    # a stopped run always leaves its state, also without an [output.checkpoint] table
+    final_path = ckpt_path or (emergency_path if stop.signal is not None else None)
+    if status == 0 and final_path is not None:
+        write_checkpoint(final_path, meta(), context.createCheckpoint())
     for w in (thermo, traj, diagnostics):
         if w is not None:
             w.close()
@@ -861,7 +889,7 @@ def run(args: argparse.Namespace) -> int:
     done = step - first
     rate = done * plan.dt_ps / elapsed * 86400 / 1000 if elapsed > 0 else 0.0
     if stop.signal is not None and status == 0:
-        print(f"stopped by signal after step {step}; the state is in {ckpt_path}", file=sys.stderr)
+        print(f"stopped by signal after step {step}; the state is in {final_path}", file=sys.stderr)
         return 128 + stop.signal
     print(
         f"identity: {tracker.exchanges} molecule labels corrected (worst match ratio "

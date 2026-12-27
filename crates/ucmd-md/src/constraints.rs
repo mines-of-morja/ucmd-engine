@@ -32,6 +32,10 @@ pub const MAX_ITERATIONS: usize = 1000;
 /// temperature are of this order.
 pub const VELOCITY_SCALE_NM_PS: f64 = 1.0;
 
+/// Rounding error of a constraint residual relative to the magnitudes it is summed from. The
+/// iteration stalls below 1 ε there (measured on rigid water), far below the tolerance.
+const ROUNDING: f64 = 4.0 * f64::EPSILON;
+
 /// Why a constraint could not be satisfied.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error(
@@ -212,8 +216,19 @@ impl Constraints {
                 let (wi, wj) = (inverse_masses[i], inverse_masses[j]);
                 let vv = (v[i] - v[j]).length_squared();
                 let af = r.dot(forces[i] * wi - forces[j] * wj);
-                let residual = vv + af + r.dot(g[i] * wi - g[j] * wj);
-                if residual.abs() <= self.tolerance * (vv + af.abs() + 1e-30) {
+                let ag = r.dot(g[i] * wi - g[j] * wj);
+                let residual = vv + af + ag;
+                // The second bound is the rounding error of the sum above. It decides only where
+                // vv + af nearly cancels while other forces act on the same atoms (a force along
+                // the symmetry axis of a rigid water does nothing along H–H): there the residual
+                // cannot reach a tolerance relative to vv + |af|.
+                let terms = vv
+                    + r.length()
+                        * ((forces[i].length() + g[i].length()) * wi
+                            + (forces[j].length() + g[j].length()) * wj);
+                if residual.abs() <= self.tolerance * (vv + af.abs() + 1e-30)
+                    || residual.abs() <= ROUNDING * terms
+                {
                     continue;
                 }
                 converged = false;

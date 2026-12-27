@@ -24,6 +24,8 @@ pub struct H5mdOptions {
 /// Provenance stored in `/h5md` and `/parameters/ucmd`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct H5mdProvenance {
+    /// Spec version the run configuration follows.
+    pub spec_version: String,
     /// Engine version.
     pub engine_version: String,
     /// Engine git hash ("unknown" outside git).
@@ -460,7 +462,7 @@ impl H5mdWriter {
             .create_group("parameters")
             .and_then(|p| p.create_group("ucmd"))
             .map_err(err("parameters"))?;
-        attr_text(&ucmd, "spec_version", "0.1.0")?;
+        attr_text(&ucmd, "spec_version", &provenance.spec_version)?;
         attr_text(&ucmd, "engine_version", &provenance.engine_version)?;
         attr_text(&ucmd, "engine_git_hash", &provenance.git_hash)?;
         attr_text(&ucmd, "system_sha256", &provenance.system_sha256)?;
@@ -652,7 +654,9 @@ impl Observer for H5mdWriter {
                 .map_or(nan, |(_, v)| *v);
             series.append(step, t, &[value])?;
         }
-        Ok(())
+        // Every frame reaches the file at once, as the thermo rows do: HDF5 keeps its index in
+        // memory, and a file that a hard stop leaves without it cannot be opened at all.
+        self.file.flush().map_err(err("flush"))
     }
 
     fn finish(&mut self) -> Result<(), ObserverError> {

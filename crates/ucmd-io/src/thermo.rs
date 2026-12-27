@@ -26,6 +26,42 @@ pub struct OptionalColumns {
     pub pressure_molecular: bool,
 }
 
+impl OptionalColumns {
+    /// The names of the columns asked for, in file order.
+    fn names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.pressure_tensor {
+            names.extend(PRESSURE_TENSOR_COLUMNS);
+        }
+        if self.pressure_molecular {
+            names.push(PRESSURE_MOLECULAR_COLUMN);
+        }
+        names
+    }
+
+    /// An error unless `header` (without the leading `# `) has exactly these optional columns.
+    fn check_header(self, header: &str, path: &Path) -> Result<(), ObserverError> {
+        let optional =
+            |c: &&str| *c == PRESSURE_MOLECULAR_COLUMN || PRESSURE_TENSOR_COLUMNS.contains(c);
+        let found: Vec<&str> = header.split('\t').filter(optional).collect();
+        let wanted = self.names();
+        if found == wanted {
+            return Ok(());
+        }
+        let list = |names: &[&str]| match names {
+            [] => "none".to_string(),
+            _ => names.join(", "),
+        };
+        Err(ObserverError(format!(
+            "thermo table: {} has the optional columns {}, this run writes {}; keep the settings \
+             of [output.thermo] or give it another file name",
+            path.display(),
+            list(&found),
+            list(&wanted)
+        )))
+    }
+}
+
 /// Name of the molecular pressure column, in bar (spec/run-config.md, since 0.1.3).
 pub const PRESSURE_MOLECULAR_COLUMN: &str = "pressure_molecular_bar";
 /// Column names of the pressure tensor (spec/run-config.md, since 0.1.1).
@@ -55,6 +91,8 @@ fn trace_third(p: ucmd_core::Mat3) -> f64 {
 
 impl ThermoWriter {
     /// Reopen after a restart: keep the header and the lines up to `last_step`, then append.
+    /// Refused, with the file untouched, if its header has other optional columns than `columns`:
+    /// the new rows would not fit it.
     pub fn open_append(
         path: &Path,
         every: u64,
@@ -66,6 +104,7 @@ impl ThermoWriter {
         let mut terms = None;
         for line in text.lines() {
             if let Some(header) = line.strip_prefix("# ") {
+                columns.check_header(header, path)?;
                 terms = Some(
                     header
                         .split('\t')
@@ -138,15 +177,9 @@ impl Observer for ThermoWriter {
             for name in &names {
                 header.push_str(&format!("\tterm:{name}_kjmol"));
             }
-            if self.columns.pressure_tensor {
-                for name in PRESSURE_TENSOR_COLUMNS {
-                    header.push('\t');
-                    header.push_str(name);
-                }
-            }
-            if self.columns.pressure_molecular {
+            for name in self.columns.names() {
                 header.push('\t');
-                header.push_str(PRESSURE_MOLECULAR_COLUMN);
+                header.push_str(name);
             }
             writeln!(self.out, "{header}").map_err(io)?;
             self.terms = Some(names);

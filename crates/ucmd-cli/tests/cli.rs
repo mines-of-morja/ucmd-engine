@@ -809,6 +809,81 @@ fn sigterm_stops_a_run_gracefully() {
     assert_eq!(end.meta.step, stopped.meta.step + 20);
 }
 
+/// Start `argon-nvt` for a million steps and wait for its first thermo rows.
+#[cfg(unix)]
+fn started_run(name: &str, spec: &Path) -> (PathBuf, std::process::Child) {
+    use std::time::{Duration, Instant};
+    let text = restart_base(spec).replace("steps = 25000", "steps = 1000000");
+    let dir = run_dir(name, spec, "argon-864", &text);
+    let child = ucmd()
+        .arg("run")
+        .arg(dir.join("run.toml"))
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let thermo = dir.join("out/thermo.tsv");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while std::fs::read_to_string(&thermo).map_or(0, |t| t.lines().count()) < 13 {
+        assert!(Instant::now() < deadline, "the run made no progress");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (dir, child)
+}
+
+/// `timeout` sends SIGTERM twice in a row, to its child and to the process group. That is one
+/// request: the run still stops gracefully (ucmd-engine#11).
+#[cfg(unix)]
+#[test]
+fn sigterms_in_a_row_are_one_request() {
+    let Some(spec) = spec() else { return };
+    let (dir, child) = started_run("sigterm-twice", &spec);
+    // a burst, because signals that arrive before the first is handled merge into it
+    let burst = format!(
+        "for i in 1 2 3 4 5 6 7 8 9 10; do kill -TERM {}; sleep 0.001; done; true",
+        child.id()
+    );
+    let kill = Command::new("sh").arg("-c").arg(burst).output().unwrap();
+    assert!(kill.status.success());
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(143), "{stderr}");
+    assert!(stderr.contains("stopped by SIGTERM"), "{stderr}");
+    ucmd_io::Checkpoint::read(&dir.join("out/checkpoint.ucchk")).unwrap();
+}
+
+/// After SIGKILL the trajectory opens and the run continues from its last checkpoint
+/// (ucmd-engine#11).
+#[cfg(all(unix, feature = "h5md"))]
+#[test]
+fn a_killed_run_keeps_its_trajectory_and_restarts() {
+    let Some(spec) = spec() else { return };
+    let (dir, mut child) = started_run("sigkill", &spec);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let trajectory = dir.join("out/trajectory.h5");
+    let left = ucmd_io::H5mdReader::open(&trajectory).expect("the trajectory after SIGKILL");
+    assert!(left.len() >= 2, "{} frames", left.len());
+    drop(left);
+    let checkpoint = dir.join("out/checkpoint.ucchk");
+    let step = ucmd_io::Checkpoint::read(&checkpoint).unwrap().meta.step;
+    let text = restart_base(&spec).replace("steps = 25000", &format!("steps = {}", step + 50));
+    std::fs::write(dir.join("run.toml"), text).unwrap();
+    let resumed = ucmd()
+        .arg("run")
+        .arg(dir.join("run.toml"))
+        .arg("--restart")
+        .arg(&checkpoint)
+        .output()
+        .unwrap();
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let whole = ucmd_io::H5mdReader::open(&trajectory).unwrap();
+    assert_eq!(whole.len() as u64, (step + 50) / 50 + 1);
+}
+
 /// `ucmd export` turns a checkpoint into a valid package that carries the checkpoint's state.
 #[test]
 fn export_writes_a_valid_package_with_velocities() {

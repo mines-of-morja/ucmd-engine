@@ -105,6 +105,12 @@ impl ForceProvider for LennardJones {
                 "Lennard-Jones without exclusions: systems with bonds need E2.2 (exclusions and 1-4 pairs)".into(),
             ));
         }
+        if self.config.dispersion_correction
+            && system.is_periodic()
+            && !system.periodicity.iter().all(|&p| p)
+        {
+            return Err(ForceError::Unsupported(crate::nonbonded::SLAB_TAIL.into()));
+        }
         let ff = system.forcefield.as_ref().ok_or_else(|| {
             ForceError::InvalidInput("Lennard-Jones needs a parameterized package".into())
         })?;

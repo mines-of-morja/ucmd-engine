@@ -338,20 +338,46 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig, SpecError> {
             "/thermostat",
         ));
     }
+    // The energy terms are written under these names: two providers with one name would share a
+    // column, and the second one's values would be lost.
+    let names: Vec<_> = config.providers.iter().map(provider_name).collect();
+    for (k, name) in names.iter().enumerate() {
+        if names[..k].contains(name) {
+            return Err(SpecError::new(
+                ErrorCode::Incompatible,
+                format!("two providers are named {name:?}; give each its own name"),
+                format!("/providers/{k}"),
+            ));
+        }
+    }
     config.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     Ok(config)
+}
+
+/// The name of a provider table: `name`, by default its `kind`.
+pub fn provider_name(table: &toml::Table) -> &str {
+    table
+        .get("name")
+        .or_else(|| table.get("kind"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default()
+}
+
+/// x > 0 and finite: TOML has `inf` and `nan` as numbers, and no setting may be one.
+fn finite_positive(x: f64) -> bool {
+    positive(x) && x.is_finite()
 }
 
 fn check_ranges(c: &RunConfig) -> Result<(), SpecError> {
     if c.system.is_empty() {
         return Err(schema("system must not be empty", "/system"));
     }
-    if !positive(c.run.timestep_fs) {
+    if !finite_positive(c.run.timestep_fs) {
         return Err(schema("timestep_fs must be > 0", "/run/timestep_fs"));
     }
     if c.velocities
         .as_ref()
-        .is_some_and(|v| !non_negative(v.temperature_k))
+        .is_some_and(|v| !(non_negative(v.temperature_k) && v.temperature_k.is_finite()))
     {
         return Err(schema("temperature_K must be >= 0", "/velocities"));
     }
@@ -360,20 +386,20 @@ fn check_ranges(c: &RunConfig) -> Result<(), SpecError> {
             ThermostatSection::Csvr {
                 temperature_k,
                 tau_ps,
-            } => *temperature_k > 0.0 && *tau_ps > 0.0,
+            } => finite_positive(*temperature_k) && finite_positive(*tau_ps),
             ThermostatSection::NoseHooverChain {
                 temperature_k,
                 tau_ps,
                 chain_length,
             } => {
-                *temperature_k > 0.0
-                    && *tau_ps > 0.0
+                finite_positive(*temperature_k)
+                    && finite_positive(*tau_ps)
                     && chain_length.is_none_or(|n| (1..=10).contains(&n))
             }
             ThermostatSection::Langevin {
                 temperature_k,
                 friction_per_ps,
-            } => *temperature_k > 0.0 && *friction_per_ps > 0.0,
+            } => finite_positive(*temperature_k) && finite_positive(*friction_per_ps),
         };
         if !ok {
             return Err(schema("thermostat parameters out of range", "/thermostat"));
@@ -388,14 +414,15 @@ fn check_ranges(c: &RunConfig) -> Result<(), SpecError> {
         ]
         .into_iter()
         .flatten()
-        .all(positive)
+        .all(finite_positive)
     {
         return Err(schema("[drude] values must be > 0", "/drude"));
     }
     if let Some(b) = &c.barostat {
         let ok = b.kind == "c-rescale"
-            && b.tau_ps > 0.0
-            && b.compressibility_per_bar > 0.0
+            && b.pressure_bar.is_finite()
+            && finite_positive(b.tau_ps)
+            && finite_positive(b.compressibility_per_bar)
             && b.every.is_none_or(|e| e >= 1)
             && b.coupling
                 .as_deref()

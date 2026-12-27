@@ -429,8 +429,22 @@ impl<P: ForceProvider> Dynamics<P> {
     }
 
     /// Advance by one step, requesting energy and/or virial of the new positions. On error the
-    /// state is unchanged.
+    /// state is unchanged, the thermostat and the barostat (with their generators) included, so a
+    /// checkpoint written then continues the run as if the step had not been tried (invariant 8).
     pub fn step_with(&mut self, need_energy: bool, need_virial: bool) -> Result<(), RunError> {
+        let thermostat = self.thermostat.as_ref().map(|t| t.boxed_clone());
+        let barostat = self.barostat.clone();
+        let result = self.advance(need_energy, need_virial);
+        if result.is_err() {
+            self.thermostat = thermostat;
+            self.barostat = barostat;
+        }
+        result
+    }
+
+    /// The step itself. An error can leave the thermostat and the barostat advanced;
+    /// [`Self::step_with`] puts them back.
+    fn advance(&mut self, need_energy: bool, need_virial: bool) -> Result<(), RunError> {
         let dt = self.config.dt_ps;
         let next_step = self.state.step + 1;
         self.spare_velocities
