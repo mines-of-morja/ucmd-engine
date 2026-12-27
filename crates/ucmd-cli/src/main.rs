@@ -510,6 +510,7 @@ fn h5md_writer(
         Some(record) => ucmd_io::H5mdWriter::open_append(path, &s.package.system, options, record),
         None => {
             let provenance = ucmd_io::H5mdProvenance {
+                spec_version: s.config.spec_version.clone(),
                 engine_version: VERSION.into(),
                 git_hash: GIT_HASH.into(),
                 author: s
