@@ -71,8 +71,8 @@ impl ForceProvider for Recorder {
 }
 
 /// `max_step_nm` limits every move of an atom. From one evaluation to the next the minimizer
-/// makes one move, after an uphill move also the step back over half of that move: at most 1.5
-/// times the limit in all. The step back used to ignore the limit and threw atoms by nanometres
+/// makes one move, after an uphill move also the step back over at most half of that move: at most
+/// 1.5 times the limit in all. The step back used to ignore the limit and threw atoms by nanometres
 /// when it followed a shortened move.
 #[test]
 fn the_minimizer_keeps_the_displacement_limit_when_it_steps_back() {
@@ -109,6 +109,116 @@ fn the_minimizer_keeps_the_displacement_limit_when_it_steps_back() {
             "seed {seed}: an atom moved {largest} nm, the limit is {}",
             config.max_step_nm
         );
+    }
+}
+
+/// FIRE 2.0 as published (Guénolé et al. 2020, semi-implicit Euler), without a displacement limit
+/// and without constraints. Returns the configurations it evaluates, the number of uphill moves
+/// after the initial delay, and the largest move of an atom.
+fn published_fire(
+    provider: &mut Recorder,
+    masses: &[f64],
+    mut x: Vec<Vec3>,
+    c: &FireConfig,
+) -> (Vec<Vec<Vec3>>, usize, f64) {
+    let mut forces = |x: &[Vec3], step| {
+        let mut out = ForceResult::default();
+        let request = EvalRequest {
+            step,
+            ..EvalRequest::everything()
+        };
+        provider.evaluate(x, None, &request, &mut out).unwrap();
+        out.forces
+    };
+    let norm = |v: &[Vec3]| v.iter().map(|v| v.length_squared()).sum::<f64>().sqrt();
+    let mut v = vec![Vec3::ZERO; x.len()];
+    let mut f = forces(&x, 0);
+    let (mut dt, mut alpha) = (c.dt_start_ps, c.alpha_start);
+    let (mut downhill, mut uphill_moves, mut largest) = (0, 0, 0.0f64);
+    let mut seen = vec![x.clone()];
+    for step in 1..=c.max_steps {
+        if f.iter().zip(&v).map(|(f, v)| f.dot(*v)).sum::<f64>() > 0.0 {
+            downhill += 1;
+            if downhill > c.n_delay {
+                dt = (dt * c.f_inc).min(c.dt_max_factor * c.dt_start_ps);
+                alpha *= c.f_alpha;
+            }
+        } else {
+            downhill = 0;
+            if step >= c.n_delay {
+                uphill_moves += 1;
+                if dt * c.f_dec >= c.dt_min_factor * c.dt_start_ps {
+                    dt *= c.f_dec;
+                }
+                alpha = c.alpha_start;
+            }
+            for (x, v) in x.iter_mut().zip(&mut v) {
+                *x -= 0.5 * dt * *v; // with the Δt of the line above
+                *v = Vec3::ZERO;
+            }
+        }
+        for ((v, f), m) in v.iter_mut().zip(&f).zip(masses) {
+            *v += (dt / m) * *f;
+        }
+        let (v_norm, f_norm) = (norm(&v), norm(&f));
+        for ((v, f), x) in v.iter_mut().zip(&f).zip(&mut x) {
+            *v = (1.0 - alpha) * *v + (alpha * v_norm / f_norm) * *f;
+            *x += dt * *v;
+            largest = largest.max(dt * v.length());
+        }
+        f = forces(&x, step);
+        seen.push(x.clone());
+    }
+    (seen, uphill_moves, largest)
+}
+
+/// The displacement limit must not change a minimization that never reaches it: every
+/// configuration is that of the published algorithm, bit for bit, also after uphill moves.
+#[test]
+fn the_minimizer_is_the_published_fire_where_the_limit_is_not_reached() {
+    let (cells, a) = (5, 0.38);
+    let l = f64::from(cells) * a;
+    let mut rng = ChaCha8Rng::seed_from_u64(7);
+    let mut start = Vec::new();
+    for i in 0..cells {
+        for j in 0..cells {
+            for k in 0..cells {
+                let site = Vec3::new(f64::from(i), f64::from(j), f64::from(k)) * a;
+                start.push(site + (unit_cube(&mut rng) - Vec3::ONE * 0.5) * 0.02);
+            }
+        }
+    }
+    let masses = vec![40.0; start.len()];
+    let recorder = || Recorder {
+        cell: cubic(l),
+        seen: Vec::new(),
+    };
+    let config = FireConfig {
+        max_steps: 1500,
+        max_force_kjmol_nm: 1e-12,
+        ..FireConfig::default()
+    };
+    let (expected, uphill, largest) =
+        published_fire(&mut recorder(), &masses, start.clone(), &config);
+    assert!(uphill >= 3, "only {uphill} uphill moves: nothing is tested");
+    assert!(
+        largest < config.max_step_nm,
+        "a move of {largest} nm reaches the limit"
+    );
+    let mut provider = recorder();
+    minimize(
+        &mut provider,
+        &masses,
+        &mut start,
+        Some(&cubic(l)),
+        &Constraints::from_pairs(vec![]),
+        &config,
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(provider.seen.len(), expected.len());
+    for (step, (ours, published)) in provider.seen.iter().zip(&expected).enumerate() {
+        assert!(ours == published, "step {step} differs");
     }
 }
 

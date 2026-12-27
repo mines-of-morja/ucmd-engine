@@ -1,11 +1,11 @@
 //! Energy minimization with FIRE 2.0 (E2.0).
 //!
 //! Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020): the fast inertial relaxation engine
-//! with the semi-implicit Euler integrator, an initial delay and a half step back after uphill
-//! moves (half of the move that was really made, limited or not). The default parameters are the
-//! paper's FIRE 2.0 values, which LAMMPS's
-//! `min_style fire` also uses. The largest displacement per step is limited, as LAMMPS's `dmax`
-//! does, so that the huge forces of a freshly packed box cannot fling atoms apart.
+//! with the semi-implicit Euler integrator, an initial delay and a step back of ½·Δt·v after uphill
+//! moves, with the Δt that was reduced just before. The default parameters are the paper's
+//! FIRE 2.0 values, which LAMMPS's `min_style fire` also uses. The largest displacement per step is
+//! limited, as LAMMPS's `dmax` does, so that the huge forces of a freshly packed box cannot fling
+//! atoms apart; the step back after a limited move is shortened by the same factor.
 //!
 //! The minimizer knows providers only through `ForceProvider` (CLAUDE.md invariant 1): it
 //! relaxes any force source, ML and QM included. The cell is fixed.
@@ -204,8 +204,8 @@ pub fn minimize(
     );
     let mut dt = config.dt_start_ps;
     let mut alpha = config.alpha_start;
-    // Δt of the last move, with its limit: that move was `moved_dt` · v
-    let mut moved_dt = 0.0;
+    // the factor (≤ 1) by which `max_step_nm` shortened the last move
+    let mut scale = 0.0;
     let (mut downhill, mut uphill) = (0u64, 0u64);
     let report = |steps, converged, reason: &str, energy, force| FireReport {
         steps,
@@ -248,7 +248,7 @@ pub fn minimize(
             }
             let before = positions.to_vec();
             for (x, v) in positions.iter_mut().zip(&velocities) {
-                *x -= 0.5 * moved_dt * *v;
+                *x -= 0.5 * (scale * dt) * *v;
             }
             velocities.iter_mut().for_each(|v| *v = Vec3::ZERO);
             let mut scratch = vec![Vec3::ZERO; n];
@@ -274,16 +274,15 @@ pub fn minimize(
             }
         }
         let largest = velocities.iter().map(|v| v.length()).fold(0.0, f64::max) * dt;
-        let scale = if largest > config.max_step_nm {
+        scale = if largest > config.max_step_nm {
             config.max_step_nm / largest
         } else {
             1.0
         };
-        moved_dt = scale * dt;
         for ((t, x), v) in trial.iter_mut().zip(positions.iter()).zip(&velocities) {
-            *t = *x + moved_dt * *v;
+            *t = *x + (scale * dt) * *v;
         }
-        projection.positions(&mut trial, &mut velocities, positions, cell, moved_dt)?;
+        projection.positions(&mut trial, &mut velocities, positions, cell, scale * dt)?;
         projection.velocities(&trial, &mut velocities, masses, cell)?;
         energy = evaluate(provider, &trial, cell, step, &mut out)?;
         positions.copy_from_slice(&trial);
