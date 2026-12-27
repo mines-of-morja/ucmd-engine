@@ -67,6 +67,20 @@ def restore_signal_handlers():
         signal.signal(s, handler)
 
 
+def water(tmp: Path, text: str, velocities: np.ndarray | None = None) -> argparse.Namespace:
+    package = tmp / "system.ucsys"
+    if not package.is_dir():
+        shutil.copytree(SPEC / "fixtures/valid/water-2", package)
+    if velocities is not None:
+        np.save(package / "velocities.npy", velocities)
+    path = tmp / "run.toml"
+    path.write_text(text)
+    return argparse.Namespace(
+        run_toml=str(path), reference=None, no_conformance=True, platform="Reference",
+        precision="double", device=None, restart=None, force=False, pressure_every=0,
+    )  # fmt: skip
+
+
 def test_signals_in_a_row_are_one_request(monkeypatch) -> None:
     """`timeout` sends SIGTERM to its child and then to the process group."""
     now = [100.0]
@@ -80,6 +94,24 @@ def test_signals_in_a_row_are_one_request(monkeypatch) -> None:
     with pytest.raises(SystemExit) as end:
         signal.raise_signal(signal.SIGINT)
     assert end.value.code == 128 + signal.SIGINT
+
+
+@needs_fixtures
+def test_package_velocities_lose_their_centre_of_mass_motion(tmp_path: Path) -> None:
+    """The run counts N_dof without the centre of mass, so it must not move (`ucmd` does the
+    same). Before, a drift stayed in the run and in its temperature."""
+    import h5py
+
+    v = np.random.default_rng(1).normal(scale=0.5, size=(6, 3)) + np.array([2.0, 0.0, 0.0])
+    args = water(tmp_path, RUN.format(steps=30) + TRAJECTORY, v)
+    assert run(args) == 0
+    with h5py.File(tmp_path / "out/trajectory.h5") as fh:
+        frames = fh["particles/all/velocity/value"][()]
+        m = fh["particles/all/mass"][()]
+    drift = (m[None, :, None] * frames).sum(1) / m.sum()
+    assert np.abs(drift).max() < 1e-10
+    expected = v - (m[:, None] * v).sum(0) / m.sum()
+    np.testing.assert_allclose(frames[0], expected, atol=1e-12)
 
 
 @pytest.mark.parametrize(

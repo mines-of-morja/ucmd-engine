@@ -621,6 +621,8 @@ def run(args: argparse.Namespace) -> int:
                 context.setVelocities(v)
         elif top.velocities_nm_ps is not None:
             v = top.velocities_nm_ps
+            if com_removed:  # as `ucmd` does: N_dof leaves the centre of mass out
+                v = v - (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
             context.setVelocities(v if top.drude is None else start_velocities(top, v))
         if constrained:  # the start on the constraints, as the reference backend (E2.5)
             context.applyConstraints(constraint_tolerance)
