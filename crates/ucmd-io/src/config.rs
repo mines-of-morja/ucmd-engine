@@ -450,6 +450,18 @@ fn check_ranges(c: &RunConfig) -> Result<(), SpecError> {
             ));
         }
     }
+    // The energy terms are written under these names: two providers with one name would share a
+    // column, and the second one's values would be lost.
+    let names: Vec<_> = c.providers.iter().map(provider_name).collect();
+    for (k, name) in names.iter().enumerate() {
+        if names[..k].contains(name) {
+            return Err(SpecError::new(
+                ErrorCode::Incompatible,
+                format!("two providers are named {name:?}; give each its own name"),
+                format!("/providers/{k}"),
+            ));
+        }
+    }
     if let Some(out) = &c.output {
         let every_ok = out.trajectory.as_ref().is_none_or(|t| t.every >= 1)
             && out.thermo.as_ref().is_none_or(|t| t.every >= 1)

@@ -107,16 +107,10 @@ pub fn make_providers(config: &RunConfig, initial: &State) -> Result<Box<dyn For
     }
     let mut composite = Composite::new("providers");
     for table in &config.providers {
-        let kind = table
-            .get("kind")
-            .and_then(toml::Value::as_str)
-            .unwrap_or_default();
-        let name = table
-            .get("name")
-            .and_then(toml::Value::as_str)
-            .unwrap_or(kind)
-            .to_string();
-        composite.push(name, make_provider(table, initial)?);
+        composite.push(
+            ucmd_io::config::provider_name(table),
+            make_provider(table, initial)?,
+        );
     }
     Ok(Box::new(composite))
 }

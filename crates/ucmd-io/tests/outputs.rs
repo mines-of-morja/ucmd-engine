@@ -79,6 +79,22 @@ fn a_setting_that_is_not_finite_is_refused() {
     }
 }
 
+#[test]
+fn two_providers_with_one_name_are_refused() {
+    let second = |extra: &str| {
+        format!("{RUN}\n[[providers]]\nkind = \"harmonic-tether\"\nk_kjmol_nm2 = 1.0\n{extra}")
+    };
+    load("names-kinds", &second("")).unwrap();
+    let error = load("names-explicit", &second("name = \"force-field\"\n")).unwrap_err();
+    assert!(
+        error.contains("force-field") && error.contains("/providers/1"),
+        "{error}"
+    );
+    let twice = second("") + "\n[[providers]]\nkind = \"harmonic-tether\"\nk_kjmol_nm2 = 2.0\n";
+    assert!(load("names-default", &twice).is_err());
+    load("names-given", &(twice + "name = \"second\"\n")).unwrap();
+}
+
 #[cfg(feature = "h5md")]
 fn two_atoms() -> System {
     let atom = AtomTemplate {
