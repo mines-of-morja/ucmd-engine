@@ -1,4 +1,4 @@
-//! Drude oscillators: spring, Thole screening and Tang–Toennies damping (spec 0.2.0 proposal,
+//! Drude oscillators: spring, Thole screening and Tang–Toennies damping (spec 0.2.0,
 //! system-package.md §5.4; the form of OPLS&Pol, Wang & Wu, npj Comput. Mater. 12, 248 (2026),
 //! SI Eqs. 9–24).
 //!

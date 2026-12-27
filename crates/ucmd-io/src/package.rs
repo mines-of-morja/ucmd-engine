@@ -6,10 +6,10 @@
 //! Known divergence: integer fields written with a fraction (`3.0`) are a schema error here but
 //! valid for JSON Schema; producers write JSON integers.
 //!
-//! **Spec 0.2.0 proposal (provisional, POL-D3e):** packages with `spec_version` 0.2.x may carry
-//! a `drude` block per atom, `forcefield.drude` and `forcefield.lj_species_scale`. These keys
-//! are schema errors in 0.1.x packages. The rules and codes are those of the proposal's §5.4, §5.5
-//! and §7 (ADR 0026, umbrella pull request 59; not yet approved).
+//! **Spec 0.2.0 (POL-D3e):** packages with `spec_version` 0.2.x may carry a `drude` block per
+//! atom, `forcefield.drude` and `forcefield.lj_species_scale`. These keys are schema errors in
+//! 0.1.x packages. The rules and codes are those of system-package.md §5.4, §5.5 and §7 (ADR 0026,
+//! umbrella pull request 59; approved 2026-12-11, tag `spec-v0.2.0`).
 
 use crate::elements::atomic_number;
 use crate::error::{ErrorCode, SpecError, non_negative, positive};
@@ -112,7 +112,7 @@ struct AtomDoc {
     drude: Option<DrudeDoc>,
 }
 
-/// Per-atom Drude block (spec 0.2.0 proposal).
+/// Per-atom Drude block (spec 0.2.0).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DrudeDoc {
@@ -122,7 +122,7 @@ struct DrudeDoc {
     thole_a: f64,
 }
 
-/// `forcefield.drude` (spec 0.2.0 proposal).
+/// `forcefield.drude` (spec 0.2.0).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DrudeSettingsDoc {
@@ -142,7 +142,7 @@ struct DampingDoc {
     order: u32,
 }
 
-/// One entry of `forcefield.lj_species_scale` (spec 0.2.0 proposal).
+/// One entry of `forcefield.lj_species_scale` (spec 0.2.0).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpeciesScaleDoc {
@@ -283,7 +283,7 @@ fn type_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
 }
 
-/// Check `spec_version`: semver with major.minor 0.1, or 0.2 (the provisional Drude proposal).
+/// Check `spec_version`: semver with major.minor 0.1, or 0.2 (Drude polarization, since 0.2.0).
 /// Returns the minor version.
 pub(crate) fn check_spec_version(value: Option<&Value>) -> Result<u32, SpecError> {
     let text = value.and_then(Value::as_str).unwrap_or("");
@@ -435,7 +435,7 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
             }
         }
     }
-    // E_SPECIES_SCALE (spec 0.2.0 proposal)
+    // E_SPECIES_SCALE (spec 0.2.0)
     if let Some(ff) = &doc.forcefield {
         check_species_scale(ff)?;
     }
@@ -524,7 +524,7 @@ pub fn read_package(dir: &Path) -> Result<Package, SpecError> {
     };
     // E_PARAMETERS
     let charges_present = check_parameters(&doc)?;
-    // E_DRUDE (spec 0.2.0 proposal)
+    // E_DRUDE (spec 0.2.0)
     check_drude(&doc)?;
     // E_NET_CHARGE
     if periodic && charges_present {
@@ -693,7 +693,7 @@ fn check_schema_ranges(doc: &SystemDoc) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// Schema of the spec 0.2.0 proposal's keys: only in 0.2.x packages, and in range.
+/// Schema of spec 0.2.0's keys: only in 0.2.x packages, and in range.
 fn check_drude_schema(doc: &SystemDoc, minor: u32) -> Result<(), SpecError> {
     let ff = doc.forcefield.as_ref();
     let uses = has_drude_blocks(doc)
@@ -784,7 +784,7 @@ fn check_species_scale(ff: &ForceFieldDoc) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// E_DRUDE (spec 0.2.0 proposal, system-package.md §5.4).
+/// E_DRUDE (spec 0.2.0, system-package.md §5.4).
 fn check_drude(doc: &SystemDoc) -> Result<(), SpecError> {
     let settings = doc.forcefield.as_ref().and_then(|f| f.drude.as_ref());
     let drude = |message: &str, at: String| Err(SpecError::new(ErrorCode::Drude, message, at));

@@ -97,7 +97,7 @@ pub enum ThermostatSection {
     },
 }
 
-/// `[drude]` (spec 0.2.0 proposal): the thermostat of the core–Drude motion and the hard wall.
+/// `[drude]` (spec 0.2.0): the thermostat of the core–Drude motion and the hard wall.
 /// The engine reads and checks it, so that the OpenMM backend can be started from the same file;
 /// it has no Drude dynamics of its own yet (POL-D3e).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,7 +118,7 @@ pub struct DrudeSection {
 }
 
 impl DrudeSection {
-    /// The keys must fit the `[thermostat]` (spec 0.2.0 proposal, run-config.md).
+    /// The keys must fit the `[thermostat]` (spec 0.2.0, run-config.md).
     fn fits(&self, thermostat: Option<&ThermostatSection>) -> bool {
         let given = (
             self.temperature_k.is_some(),
@@ -241,7 +241,7 @@ pub struct RunConfig {
     /// `[thermostat]`.
     #[serde(default)]
     pub thermostat: Option<ThermostatSection>,
-    /// `[drude]` (spec 0.2.0 proposal).
+    /// `[drude]` (spec 0.2.0).
     #[serde(default)]
     pub drude: Option<DrudeSection>,
     /// `[barostat]`.

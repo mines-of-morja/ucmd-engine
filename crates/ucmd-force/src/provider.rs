@@ -141,8 +141,8 @@ pub trait ForceProvider: Send {
     /// Evaluate the configuration and overwrite `out`.
     ///
     /// `positions` are unwrapped, in nm: the atoms in canonical order, followed by the Drude
-    /// particles of a polarizable system (`System::drude_sites`; spec 0.2.0 proposal). `cell` is `None` for non-periodic
-    /// systems. Fill `out.energy` when `request.need_energy`, `out.virial` when
+    /// particles of a polarizable system (`System::drude_sites`; spec 0.2.0). `cell` is `None`
+    /// for non-periodic systems. Fill `out.energy` when `request.need_energy`, `out.virial` when
     /// `request.need_virial` and the virial capability is set.
     fn evaluate(
         &mut self,

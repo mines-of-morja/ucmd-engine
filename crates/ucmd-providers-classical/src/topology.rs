@@ -98,7 +98,7 @@ impl PairTopology {
 
     /// The topology of the particles of a system with Drude particles: every exclusion and 1-4
     /// pair of two atoms holds for all pairs of their cores and Drude particles, and a core and
-    /// its own Drude particle are excluded (spec 0.2.0 proposal, system-package.md §5.4).
+    /// its own Drude particle are excluded (spec 0.2.0, system-package.md §5.4).
     /// `drude_of[i]` is the particle index of atom i's Drude particle.
     pub fn with_drude_particles(&self, drude_of: &[Option<usize>], n_particles: usize) -> Self {
         let particles = |i: u32| {
