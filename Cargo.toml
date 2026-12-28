@@ -15,7 +15,7 @@ publish = false
 ucmd-core = { path = "crates/ucmd-core" }
 ucmd-force = { path = "crates/ucmd-force" }
 ucmd-md = { path = "crates/ucmd-md" }
-ucmd-io = { path = "crates/ucmd-io" }
+ucmd-io = { path = "crates/ucmd-io", default-features = false }
 ucmd-providers-classical = { path = "crates/ucmd-providers-classical" }
 ucmd-providers-ipi = { path = "crates/ucmd-providers-ipi" }
 ucmd-providers-ff = { path = "crates/ucmd-providers-ff" }
