@@ -49,6 +49,11 @@ fn harmonic_angle(atoms: [usize; 3], theta0_rad: f64, k_kjmol_rad2: f64) -> Angl
 
 /// spec/fixtures/valid/water-2: SPC/Fw (Wu, Tepper, Voth 2006).
 fn water2(periodicity: [bool; 3]) -> System {
+    water2_with_angle(periodicity, 113.24f64.to_radians())
+}
+
+/// [`water2`] with another equilibrium angle.
+fn water2_with_angle(periodicity: [bool; 3], theta0_rad: f64) -> System {
     let water = MoleculeType {
         name: "SPCFw".into(),
         formal_charge_e: 0,
@@ -61,7 +66,7 @@ fn water2(periodicity: [bool; 3]) -> System {
             harmonic_bond(0, 1, 0.1012, 443153.3808),
             harmonic_bond(0, 2, 0.1012, 443153.3808),
         ],
-        angles: vec![harmonic_angle([1, 0, 2], 113.24f64.to_radians(), 317.5656)],
+        angles: vec![harmonic_angle([1, 0, 2], theta0_rad, 317.5656)],
         dihedrals: vec![],
         impropers: vec![],
         constraints: vec![],
@@ -377,6 +382,34 @@ fn terms_and_virial_are_reported_when_requested() {
     .unwrap();
     assert!(out.energy.is_none() && out.virial.is_none() && out.energy_terms.is_empty());
     assert_eq!(out.forces.len(), 12);
+}
+
+/// ucmd-ff#1 (fixed in 0.1.1): three atoms exactly on a line are the minimum of an angle with
+/// θ₀ = 180°, as in the engine's own provider; with another θ₀ the error names the angle.
+#[test]
+fn an_exactly_linear_angle_at_180_degrees_is_its_minimum() {
+    let line = [
+        [0.0, 0.0, 0.0],
+        [0.1, 0.0, 0.0],
+        [-0.1, 0.0, 0.0],
+        [0.0, 0.3, 0.0],
+        [0.0, 0.3, 0.1],
+        [0.0, 0.3, -0.1],
+    ]
+    .map(Vec3::from_array);
+    let straight = water2_with_angle([false; 3], std::f64::consts::PI);
+    conformance(&straight, &line, None, UcmdFfConfig::default());
+    let evaluate = |system: &System| {
+        let mut out = ForceResult::default();
+        provider(system, UcmdFfConfig::default())
+            .evaluate(&line, None, &EvalRequest::everything(), &mut out)
+            .map(|()| out)
+    };
+    let terms = evaluate(&straight).unwrap().energy_terms;
+    let angle = terms.iter().find(|(name, _)| name == "angle").unwrap();
+    assert_eq!(angle.1, 0.0);
+    let error = evaluate(&water2([false; 3])).unwrap_err().to_string();
+    assert!(error.contains("on a line"), "{error}");
 }
 
 #[test]
