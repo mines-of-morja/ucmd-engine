@@ -384,7 +384,10 @@ fn restart_is_bitwise_identical() {
 #[test]
 fn a_restart_with_other_energy_terms_needs_other_files() {
     let Some(spec) = spec() else { return };
-    let base = restart_base(&spec);
+    // two providers: each is a term of its own (a single one without named parts has no column)
+    let second = "[[providers]]\nkind = \"lennard-jones\"\nname = \"second\"\ncutoff_nm = 0.85\n\
+                  cutoff_mode = \"potential-shift\"\n\n";
+    let base = restart_base(&spec).replace("[output]\n", &format!("{second}[output]\n"));
     let dir = run_dir(
         "restart-terms",
         &spec,
@@ -411,14 +414,13 @@ fn a_restart_with_other_energy_terms_needs_other_files() {
     let outputs = ["thermo.tsv", "trajectory.h5", "checkpoint.ucchk"];
     let before = outputs.map(read);
 
-    let renamed = base.replace("steps = 25000", "steps = 200").replace(
-        "kind = \"lennard-jones\"",
-        "kind = \"lennard-jones\"\nname = \"argon\"",
-    );
+    let renamed = base
+        .replace("steps = 25000", "steps = 200")
+        .replace("name = \"second\"", "name = \"third\"");
     let refused = run(&renamed, &forced);
     assert!(!refused.status.success(), "the new term went missing");
     let message = stderr(&refused);
-    for part in ["thermo.tsv", "energy terms", "lennard-jones", "argon"] {
+    for part in ["thermo.tsv", "energy terms", "second", "third"] {
         assert!(message.contains(part), "{part} is not in: {message}");
     }
     assert!(outputs.map(read) == before, "an output was changed");
@@ -436,7 +438,7 @@ fn a_restart_with_other_energy_terms_needs_other_files() {
     );
     let table = String::from_utf8(read("thermo-2.tsv")).unwrap();
     let mut lines = table.lines();
-    assert!(lines.next().unwrap().contains("\tterm:argon_kjmol"));
+    assert!(lines.next().unwrap().contains("\tterm:third_kjmol"));
     assert!(lines.next().unwrap().starts_with("110\t"), "{table}");
     #[cfg(feature = "h5md")]
     {
