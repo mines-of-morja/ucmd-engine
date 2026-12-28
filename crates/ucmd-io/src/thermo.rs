@@ -76,6 +76,37 @@ pub const PRESSURE_TENSOR_COLUMNS: [&str; 6] = [
 const PRESSURE_TENSOR_INDICES: [(usize, usize); 6] =
     [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
 
+/// An error unless an output from before a restart (`found`) has the energy terms this run writes
+/// (`wanted`), in any order: values are matched by name, so another term would be lost without a
+/// message.
+pub(crate) fn check_terms(
+    what: &str,
+    path: &Path,
+    found: &[String],
+    wanted: &[String],
+) -> Result<(), ObserverError> {
+    let sorted = |names: &[String]| {
+        let mut names = names.to_vec();
+        names.sort();
+        names
+    };
+    let (found, wanted) = (sorted(found), sorted(wanted));
+    if found == wanted {
+        return Ok(());
+    }
+    let list = |names: &[String]| match names {
+        [] => "none".to_string(),
+        _ => names.join(", "),
+    };
+    Err(ObserverError(format!(
+        "{what}: {} has the energy terms {}, this run writes {}; keep the providers or give the \
+         output another file name (with --force)",
+        path.display(),
+        list(&found),
+        list(&wanted)
+    )))
+}
+
 fn io(e: std::io::Error) -> ObserverError {
     ObserverError(format!("thermo table: {e}"))
 }
@@ -91,30 +122,32 @@ fn trace_third(p: ucmd_core::Mat3) -> f64 {
 
 impl ThermoWriter {
     /// Reopen after a restart: keep the header and the lines up to `last_step`, then append.
-    /// Refused, with the file untouched, if its header has other optional columns than `columns`:
-    /// the new rows would not fit it.
+    /// `terms` are the names of the energy terms this run writes. Refused, with the file untouched,
+    /// if its header has other optional columns than `columns` or other terms: the new rows would
+    /// not fit it.
     pub fn open_append(
         path: &Path,
         every: u64,
         last_step: u64,
         columns: OptionalColumns,
+        terms: &[String],
     ) -> Result<Self, ObserverError> {
         let text = std::fs::read_to_string(path).map_err(io)?;
         let mut kept = String::new();
-        let mut terms = None;
+        let mut in_file = None;
         for line in text.lines() {
             if let Some(header) = line.strip_prefix("# ") {
                 columns.check_header(header, path)?;
-                terms = Some(
-                    header
-                        .split('\t')
-                        .filter_map(|c| {
-                            c.strip_prefix("term:")
-                                .and_then(|c| c.strip_suffix("_kjmol"))
-                        })
-                        .map(String::from)
-                        .collect(),
-                );
+                let names: Vec<String> = header
+                    .split('\t')
+                    .filter_map(|c| {
+                        c.strip_prefix("term:")
+                            .and_then(|c| c.strip_suffix("_kjmol"))
+                    })
+                    .map(String::from)
+                    .collect();
+                check_terms("thermo table", path, &names, terms)?;
+                in_file = Some(names);
             } else if line
                 .split('\t')
                 .next()
@@ -134,7 +167,7 @@ impl ThermoWriter {
         Ok(Self {
             out: BufWriter::new(file),
             every: every.max(1),
-            terms,
+            terms: in_file,
             columns,
         })
     }

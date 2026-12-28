@@ -450,11 +450,19 @@ fn initial_state(s: &Setup, dof: f64) -> Result<State> {
     Ok(state)
 }
 
+/// Whether a restart continues the output at `path`. A forced restart with a changed configuration
+/// may name a new file, which is then created; without a change, a missing file is an error.
+fn continues(path: &Path, restart: Option<&ucmd_io::RestartRecord>) -> bool {
+    restart.is_some_and(|r| !r.forced || path.exists())
+}
+
+/// The outputs of a run. `terms` are the names of the energy terms that the providers report.
 fn observers(
     s: &Setup,
     restart: Option<&ucmd_io::RestartRecord>,
+    terms: &[String],
 ) -> Result<Vec<Box<dyn Observer>>> {
-    let restart_step = restart.map(|r| r.step);
+    let restart_step = |path: &Path| restart.filter(|_| continues(path, restart)).map(|r| r.step);
     let mut list: Vec<Box<dyn Observer>> = Vec::new();
     let Some(output) = &s.config.output else {
         return Ok(list);
@@ -468,9 +476,10 @@ fn observers(
             pressure_tensor: thermo.pressure_tensor,
             pressure_molecular: thermo.pressure_molecular,
         };
-        list.push(Box::new(match restart_step {
+        list.push(Box::new(match restart_step(&path) {
             Some(step) => {
-                ucmd_io::ThermoWriter::open_append(&path, thermo.every, step, columns).map_err(e)?
+                ucmd_io::ThermoWriter::open_append(&path, thermo.every, step, columns, terms)
+                    .map_err(e)?
             }
             None => ucmd_io::ThermoWriter::create(&path, thermo.every, columns).map_err(e)?,
         }));
@@ -479,7 +488,7 @@ fn observers(
         let path = dir.join(&trajectory.file);
         let elements = s.package.system.elements();
         if path.extension().is_some_and(|x| x == "xyz") {
-            list.push(Box::new(match restart_step {
+            list.push(Box::new(match restart_step(&path) {
                 Some(step) => {
                     ucmd_io::XyzWriter::open_append(&path, trajectory.every, elements, step)
                         .map_err(e)?
@@ -487,7 +496,7 @@ fn observers(
                 None => ucmd_io::XyzWriter::create(&path, trajectory.every, elements).map_err(e)?,
             }));
         } else {
-            list.push(h5md_writer(s, &path, trajectory, restart)?);
+            list.push(h5md_writer(s, &path, trajectory, restart, terms)?);
         }
     }
     Ok(list)
@@ -499,6 +508,7 @@ fn h5md_writer(
     path: &Path,
     t: &ucmd_io::TrajectoryOutput,
     restart: Option<&ucmd_io::RestartRecord>,
+    terms: &[String],
 ) -> Result<Box<dyn Observer>> {
     let options = ucmd_io::H5mdOptions {
         every: t.every,
@@ -507,8 +517,10 @@ fn h5md_writer(
         float32: t.precision.as_deref() == Some("float32"),
     };
     let writer = match restart {
-        Some(record) => ucmd_io::H5mdWriter::open_append(path, &s.package.system, options, record),
-        None => {
+        Some(record) if continues(path, restart) => {
+            ucmd_io::H5mdWriter::open_append(path, &s.package.system, options, terms, record)
+        }
+        _ => {
             let provenance = ucmd_io::H5mdProvenance {
                 spec_version: s.config.spec_version.clone(),
                 engine_version: VERSION.into(),
@@ -523,7 +535,12 @@ fn h5md_writer(
                 system_sha256: s.package.system.system_sha256.clone(),
                 hardware: hardware::describe(s.threads),
             };
-            ucmd_io::H5mdWriter::create(path, &s.package.system, options, &provenance)
+            ucmd_io::H5mdWriter::create(path, &s.package.system, options, &provenance).and_then(
+                |writer| {
+                    restart.map_or(Ok(()), |r| writer.record_restart(r))?;
+                    Ok(writer)
+                },
+            )
         }
     }
     .map_err(|e| anyhow!("{e}"))?;
@@ -536,6 +553,7 @@ fn h5md_writer(
     path: &Path,
     _: &ucmd_io::TrajectoryOutput,
     _: Option<&ucmd_io::RestartRecord>,
+    _: &[String],
 ) -> Result<Box<dyn Observer>> {
     bail!(
         "{}: this build has no H5MD support (feature \"h5md\"); use a .xyz trajectory",
@@ -841,7 +859,11 @@ fn run(run_toml: &Path, restart: Option<&Path>, force: bool) -> Result<()> {
         hardware: hardware::describe(s.threads),
         run_config_toml: s.config.resolved_toml(),
     });
-    let mut observers = observers(&s, restart.as_ref())?;
+    // the forces of the start state are known by now, and with them the energy terms
+    let terms: Vec<String> = (dynamics.snapshot().forces.energy_terms.iter())
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut observers = observers(&s, restart.as_ref(), &terms)?;
     let steps = s.config.run.steps.saturating_sub(start_step);
     let out_dir = s.config.output_dir();
     std::fs::create_dir_all(&out_dir)?;

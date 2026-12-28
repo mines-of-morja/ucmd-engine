@@ -59,6 +59,8 @@ $ucmd run run.toml --restart out/checkpoint.ucchk   # continue bitwise identical
 # ends it at once.
 # Every restart is recorded in the H5MD trajectory under /parameters/ucmd/restarts/NNN (step,
 # time, engine, hardware, the run configuration; with --force also the overridden differences).
+# If the providers of a forced restart report other energy terms, the thermo table and the
+# trajectory need other file names in run.toml; the run is refused otherwise.
 $ucmd export run.toml --checkpoint out/checkpoint.ucchk --out equilibrated.ucsys
 $ucmd rerun run.toml --trajectory out/trajectory.h5 --out energies.tsv
 ```
