@@ -43,6 +43,14 @@ for crate in $members; do
   done
 done
 
+# `cargo build --workspace --no-default-features` is the build without HDF5 (README). A dependency
+# that switches ucmd-io's default features back on would bring HDF5 in without a message.
+if cargo tree --quiet --workspace --no-default-features -e normal,build --prefix none --format '{p}' \
+  | grep '^hdf5' >&2; then
+  echo "architecture violation: the build without default features depends on HDF5" >&2
+  status=1
+fi
+
 if [[ $status -eq 0 ]]; then
   echo "architecture check passed: $(echo "$members" | wc -w) crates"
 fi
