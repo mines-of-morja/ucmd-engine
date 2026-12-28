@@ -378,6 +378,79 @@ fn restart_is_bitwise_identical() {
     }
 }
 
+/// ucmd-engine#27: a table and a trajectory have one set of energy terms. `--force` with providers
+/// that report other terms is refused before any output changes; with other file names the run goes
+/// on in new files.
+#[test]
+fn a_restart_with_other_energy_terms_needs_other_files() {
+    let Some(spec) = spec() else { return };
+    let base = restart_base(&spec);
+    let dir = run_dir(
+        "restart-terms",
+        &spec,
+        "argon-864",
+        &base.replace("steps = 25000", "steps = 100"),
+    );
+    let run = |toml: &str, args: &[&str]| {
+        std::fs::write(dir.join("run.toml"), toml).unwrap();
+        ucmd()
+            .arg("run")
+            .arg(dir.join("run.toml"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let checkpoint = dir.join("out/checkpoint.ucchk");
+    let restart = ["--restart", checkpoint.to_str().unwrap()];
+    let forced = [restart[0], restart[1], "--force"];
+    let stderr = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).to_string();
+    let first = std::fs::read_to_string(dir.join("run.toml")).unwrap();
+    let first = run(&first, &[]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let read = |name: &str| std::fs::read(dir.join("out").join(name)).unwrap();
+    let outputs = ["thermo.tsv", "trajectory.h5", "checkpoint.ucchk"];
+    let before = outputs.map(read);
+
+    let renamed = base.replace("steps = 25000", "steps = 200").replace(
+        "kind = \"lennard-jones\"",
+        "kind = \"lennard-jones\"\nname = \"argon\"",
+    );
+    let refused = run(&renamed, &forced);
+    assert!(!refused.status.success(), "the new term went missing");
+    let message = stderr(&refused);
+    for part in ["thermo.tsv", "energy terms", "lennard-jones", "argon"] {
+        assert!(message.contains(part), "{part} is not in: {message}");
+    }
+    assert!(outputs.map(read) == before, "an output was changed");
+
+    let other_files = renamed
+        .replace("thermo.tsv", "thermo-2.tsv")
+        .replace("trajectory.h5", "trajectory-2.h5");
+    let output = run(&other_files, &forced);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        outputs[..2]
+            .iter()
+            .map(|n| read(n))
+            .eq(before[..2].to_vec())
+    );
+    let table = String::from_utf8(read("thermo-2.tsv")).unwrap();
+    let mut lines = table.lines();
+    assert!(lines.next().unwrap().contains("\tterm:argon_kjmol"));
+    assert!(lines.next().unwrap().starts_with("110\t"), "{table}");
+    #[cfg(feature = "h5md")]
+    {
+        let restarts = ucmd_io::read_restarts(&dir.join("out/trajectory-2.h5")).unwrap();
+        assert_eq!(restarts.len(), 1);
+        assert_eq!((restarts[0].step, restarts[0].forced), (100, true));
+    }
+
+    // the same run without its table: something is missing, nothing was asked to change
+    std::fs::remove_file(dir.join("out/thermo-2.tsv")).unwrap();
+    let longer = other_files.replace("steps = 200", "steps = 300");
+    assert!(!run(&longer, &restart).status.success());
+}
+
 /// E2.6: the Nosé–Hoover chain variables travel in the checkpoint (format v2), so a restart
 /// is bitwise identical; the chain moves away from its initial state.
 #[test]
