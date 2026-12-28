@@ -1,6 +1,7 @@
 //! H5MD 1.1 trajectory writer following spec/trajectory-h5md.md (ADR 0004).
 
 use crate::checkpoint::RestartRecord;
+use crate::thermo::check_terms;
 use hdf5::types::VarLenUnicode;
 use hdf5::{Dataset, File, Group};
 use ndarray::{Array2, s};
@@ -498,11 +499,13 @@ impl H5mdWriter {
 impl H5mdWriter {
     /// Reopen after a restart: every element is cut back to the frames up to the restart step
     /// and writing continues from there (spec/checkpoint.md). The restart is recorded in
-    /// `/parameters/ucmd/restarts`.
+    /// `/parameters/ucmd/restarts`. `terms` are the names of the energy terms this run writes;
+    /// refused, with the file untouched, if the file has others.
     pub fn open_append(
         path: &Path,
         system: &System,
         options: H5mdOptions,
+        terms: &[String],
         restart: &RestartRecord,
     ) -> Result<Self, ObserverError> {
         let last_step = restart.step;
@@ -512,6 +515,15 @@ impl H5mdWriter {
                 path.display()
             ))
         };
+        let in_file = {
+            let file = File::open(path).map_err(err("open"))?;
+            match file.group("observables/energy_terms") {
+                Ok(group) => group.member_names().map_err(err("energy_terms"))?,
+                Err(_) => Vec::new(),
+            }
+        };
+        let names: Vec<String> = in_file.iter().map(|m| m.replace(':', "/")).collect();
+        check_terms("H5MD trajectory", path, &names, terms)?;
         let file = File::open_rw(path).map_err(err("open"))?;
         record_restart(&file, restart)?;
         let all = file.group("particles/all").map_err(err("particles/all"))?;
@@ -575,6 +587,12 @@ impl H5mdWriter {
             terms,
             first: false,
         })
+    }
+
+    /// Record a restart in `/parameters/ucmd/restarts` of a new file: a forced restart whose
+    /// configuration names another trajectory file.
+    pub fn record_restart(&self, restart: &RestartRecord) -> Result<(), ObserverError> {
+        record_restart(&self.file, restart)
     }
 }
 

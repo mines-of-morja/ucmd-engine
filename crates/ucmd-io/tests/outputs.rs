@@ -1,6 +1,6 @@
 //! What the readers refuse and what the writers leave on disk: ucmd-engine#11 (a trajectory after
-//! a hard stop), #19 (provider names), #23 (spec version), #24 (numbers that are not finite) and
-//! #25 (thermo columns after a restart).
+//! a hard stop), #19 (provider names), #23 (spec version), #24 (numbers that are not finite), #25
+//! (thermo columns after a restart) and #27 (energy terms after a restart).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may panic
 
@@ -124,8 +124,14 @@ fn two_atoms() -> System {
 
 /// Let `observer` record steps 0..`steps`, without closing it.
 fn record(observer: &mut dyn Observer, steps: u64) {
+    record_terms(observer, steps, &[]);
+}
+
+/// [`record`] with these energy terms, each 1 kJ/mol.
+fn record_terms(observer: &mut dyn Observer, steps: u64, terms: &[&str]) {
     let forces = ForceResult {
         energy: Some(1.0),
+        energy_terms: terms.iter().map(|t| ((*t).to_string(), 1.0)).collect(),
         forces: vec![Vec3::ZERO; 2],
         ..ForceResult::default()
     };
@@ -164,7 +170,7 @@ fn a_restart_with_other_thermo_columns_is_refused() {
         drop(writer);
         let text = std::fs::read_to_string(&path).unwrap();
         for after in sets.into_iter().filter(|s| *s != before) {
-            let Err(error) = ThermoWriter::open_append(&path, 1, 2, after) else {
+            let Err(error) = ThermoWriter::open_append(&path, 1, 2, after, &[]) else {
                 panic!("{before:?} -> {after:?} was accepted");
             };
             assert!(error.to_string().contains("thermo.tsv"), "{error}");
@@ -174,10 +180,43 @@ fn a_restart_with_other_thermo_columns_is_refused() {
                 "the file was changed"
             );
         }
-        drop(ThermoWriter::open_append(&path, 1, 2, before).unwrap());
+        drop(ThermoWriter::open_append(&path, 1, 2, before, &[]).unwrap());
         let kept = std::fs::read_to_string(&path).unwrap();
         assert_eq!(kept.lines().count(), 4, "header and steps 0 to 2");
     }
+}
+
+fn names(terms: &[&str]) -> Vec<String> {
+    terms.iter().map(|t| (*t).to_string()).collect()
+}
+
+/// #27: one new term, one lost term, one renamed term, none at all; the order plays no part.
+const OTHER_TERMS: [&[&str]; 4] = [
+    &["ff/bond", "ff/lj", "wall"],
+    &["ff/lj"],
+    &["ff/bond", "lj"],
+    &[],
+];
+
+#[test]
+fn a_restart_with_other_energy_terms_leaves_the_thermo_table_alone() {
+    let path = scratch("thermo-terms").join("thermo.tsv");
+    let columns = OptionalColumns::default();
+    let mut writer = ThermoWriter::create(&path, 1, columns).unwrap();
+    record_terms(&mut writer, 5, &["ff/bond", "ff/lj"]);
+    drop(writer);
+    let text = std::fs::read_to_string(&path).unwrap();
+    for other in OTHER_TERMS {
+        let Err(error) = ThermoWriter::open_append(&path, 1, 2, columns, &names(other)) else {
+            panic!("{other:?} was accepted");
+        };
+        assert!(error.to_string().contains("ff/bond, ff/lj"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+    let same = names(&["ff/lj", "ff/bond"]);
+    drop(ThermoWriter::open_append(&path, 1, 2, columns, &same).unwrap());
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(kept.lines().count(), 4, "header and steps 0 to 2");
 }
 
 #[cfg(feature = "h5md")]
@@ -192,14 +231,16 @@ fn trajectory(path: &std::path::Path, spec_version: &str) -> ucmd_io::H5mdWriter
         system_sha256: String::new(),
         hardware: "t".into(),
     };
-    let options = ucmd_io::H5mdOptions {
-        every: 1,
-        velocities: true,
-        forces: false,
-        float32: false,
-    };
-    ucmd_io::H5mdWriter::create(path, &two_atoms(), options, &provenance).unwrap()
+    ucmd_io::H5mdWriter::create(path, &two_atoms(), OPTIONS, &provenance).unwrap()
 }
+
+#[cfg(feature = "h5md")]
+const OPTIONS: ucmd_io::H5mdOptions = ucmd_io::H5mdOptions {
+    every: 1,
+    velocities: true,
+    forces: false,
+    float32: false,
+};
 
 /// Invariant 9: the trajectory records the spec version of its run.
 #[cfg(feature = "h5md")]
@@ -215,6 +256,39 @@ fn a_trajectory_names_its_spec_version() {
             .unwrap();
         assert_eq!(version.as_str(), expected);
     }
+}
+
+#[cfg(feature = "h5md")]
+#[test]
+fn a_restart_with_other_energy_terms_leaves_the_trajectory_alone() {
+    let path = scratch("h5md-terms").join("trajectory.h5");
+    let mut writer = trajectory(&path, "0.2.0");
+    record_terms(&mut writer, 5, &["ff/bond", "ff/lj"]);
+    drop(writer);
+    let bytes = std::fs::read(&path).unwrap();
+    let restart = ucmd_io::RestartRecord {
+        step: 2,
+        time_ps: 0.002,
+        forced: true,
+        differences: vec!["run configuration: a -> b".into()],
+        engine_version: "t".into(),
+        engine_git_hash: "t".into(),
+        hardware: "t".into(),
+        run_config_toml: String::new(),
+    };
+    let append = |terms: &[&str]| {
+        ucmd_io::H5mdWriter::open_append(&path, &two_atoms(), OPTIONS, &names(terms), &restart)
+    };
+    for other in OTHER_TERMS {
+        let Err(error) = append(other) else {
+            panic!("{other:?} was accepted");
+        };
+        assert!(error.to_string().contains("ff/bond, ff/lj"), "{error}");
+        assert!(std::fs::read(&path).unwrap() == bytes, "the file changed");
+    }
+    drop(append(&["ff/lj", "ff/bond"]).unwrap());
+    assert_eq!(ucmd_io::H5mdReader::open(&path).unwrap().len(), 3);
+    assert_eq!(ucmd_io::read_restarts(&path).unwrap().len(), 1);
 }
 
 /// The file on disk is complete after every frame: a copy taken while the writer still runs is
