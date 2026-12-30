@@ -36,7 +36,8 @@ The plan, the shared spec and the agent rules live in the umbrella repository
   (`validation/e37-openmm/REPORT.md`), with the pressure tensor for Green–Kubo viscosity
   (`validation/v1-pressure-tensor/REPORT.md`);
 - Drude polarization (spec 0.2.0): energies and forces in the CPU engine (`docs/drude.md`);
-  Drude dynamics only on the GPU backend, experimental (`bridge/README.md`).
+  Drude dynamics only on the OpenMM backend, experimental (`bridge/README.md`); one molecule in
+  the gas phase with Born–Oppenheimer dynamics, opt-in (`validation/drude-gas`).
 
 Speed work on the CPU backend (E2.8) comes later, and Drude dynamics in the CPU engine are
 planned. Anisotropic pressure coupling is not implemented. The state of every capability is in

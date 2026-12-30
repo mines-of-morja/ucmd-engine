@@ -53,6 +53,14 @@ defines every term and the exclusions. In short:
 - **Dynamics:** `DrudeNoseHooverIntegrator` from `[thermostat]` (nose-hoover-chain) and `[drude]`
   (`temperature_K`, `tau_ps`), or NVE without a thermostat. A fresh run first relaxes the Drude
   particles with the atoms fixed.
+- **Gas phase (opt-in, not spec'd; umbrella ADR 0032 draft):** with `drude_dynamics = "scf"` in
+  the profile's `[backend]` (`--drude-dynamics scf`), one non-periodic molecule runs
+  Born–Oppenheimer dynamics: the Drude particles are relaxed before every force kick
+  (`drude_scf.py`; force norm below `drude_scf_tolerance_kjmol_nm`, default 10⁻³ kJ/mol/nm,
+  proposed, pending the author) and the atoms move with their full mass by Langevin BAOAB
+  (`[thermostat] langevin`; the spec's `[drude] temperature_K` and `friction_per_ps` are required
+  but not used) or velocity Verlet. For ⟨U_gas⟩ of ΔH_vap; refuses periodic packages, barostats,
+  constraints and mixed precision (`validation/drude-gas`).
 - **Always checked against the CPU engine:** start a Drude run with `ucmd run`, which writes the
   reference single point with the Drude particles in it (extended order). Without one the bridge
   refuses the run; nothing in `run.toml` can switch that off.
