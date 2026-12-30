@@ -27,6 +27,22 @@ Then `ucmd run run.toml` works as usual, from the shell, the study driver or the
    forces of the 7036-atom electrolyte differ by 5.5e-5 (`validation/e37-openmm`). Mixed
    precision is admitted instead by a statistical comparison with double (umbrella ADR 0012 §3).
    Drude packages fail this check in mixed precision and run in double (umbrella #73).
+   **On a GPU in double precision** the check first computes a known offset and subtracts it:
+   OpenMM's GPU platforms keep charges and charge products as float32 in every precision mode, and
+   with the 3-4 e of a Drude core and its Drude particle that alone is 1.5e-6 of the energy of 200
+   DMC. `src/ucmd_bridge/charge_storage.py` computes it from the package's charges, never from the
+   measured deviation; the limits stay and apply to the rest (umbrella ADR 0012, note of
+   2026-12-31; evidence in `validation/start-check-float32`). The log line, with the numbers of the
+   DMC start that was refused before:
+
+       conformance with ucmd …: energy 1.3e-08, forces 8.9e-08 (relative); energy deviation
+       -0.209224 kJ/mol, predicted from the 32-bit charge storage -0.211131, rest +0.001907 (…)
+
+   and the trajectory's backend attributes hold `conformance_energy_offset_kjmol`,
+   `conformance_energy_rest_kjmol` and `conformance_energy_rest_relative` (the number the limit
+   applied to). `conformance_energy_relative` stays the whole deviation. Without these three
+   attributes no offset was predicted: mixed and single precision, the CPU and Reference
+   platforms, and older bridges.
 4. It runs with the engine's integrators as OpenMM CustomIntegrators: velocity Verlet,
    Nosé–Hoover chain, Langevin BAOAB, all with full-step velocities. C-rescale becomes
    MonteCarloBarostat (same ensemble).
