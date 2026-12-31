@@ -7,8 +7,8 @@
   (energy 10⁻⁶, forces 10⁻⁵, relative) to the rest.
 - **Code:** `bridge/src/ucmd_bridge/charge_storage.py`, `conformance` in `openmm_backend.py`; tests in
   `bridge/tests/test_charge_storage.py`.
-- **State:** the prediction agrees with 20 recorded start checks (§2). **The new check itself has not run on a GPU**; §4
-  says how it will.
+- **State:** the prediction agrees with 20 recorded start checks (§2), and the refused DMC
+  start passes on the GPU with the values expected beforehand (§4).
 
 ## 1. What is predicted, and where
 
@@ -68,7 +68,7 @@ DMC: the refusal in `run.log`). kJ/mol; E_ref is the energy of the conformance c
 Four deliberate defects (prediction taken from the measured deviation; wrong sign; products of excluded pairs left out;
 applied in mixed) each fail between 6 and 8 of them.
 
-## 4. Open: the check on the GPU
+## 4. The check on the GPU: passed
 
 `run_gpu.sh RUN_DIR OUT_DIR` repeats the refused DMC start with this bridge in HIP double, then runs 100 steps. It goes
 through the umbrella's queue (about a minute):
@@ -79,3 +79,13 @@ through the umbrella's queue (about a minute):
 
 Expected, fixed before the run: deviation −0.2092, prediction −0.2111, rest +0.0019 kJ/mol, each within 0.0005; exit 0.
 Anything else is a finding, not a reason to change the check.
+
+**Result** (2026-12-31, job `j20261230-233529-dd2e`, Radeon VII, OpenMM 8.5, HIP double, this branch at `ad966f6`): exit 0.
+
+| kJ/mol | expected | measured |
+|---|---|---|
+| deviation | −0.2092 | −0.209224 |
+| prediction | −0.2111 | −0.211131 |
+| rest | +0.0019 | +0.001907 |
+
+The rest is 1.3·10⁻⁸ of the energy (limit 10⁻⁶); forces 8.9·10⁻⁸ (limit 10⁻⁵). The 100 steps are not a result.
