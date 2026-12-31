@@ -79,7 +79,10 @@ repeats it at the baseline's length.
 | EMC (R0, C0's molecule) | 15 + 7 | 10.7, 13 | 146 | 1.6 h |
 | EC (bridge fixture) | 10 + 6 | 11.0, 14 | 209 | 1.2 h |
 
-## 5. Ready to queue (not submitted)
+## 5. Check B on the CPU queue
+
+The plan, as written before the run:
+
 
 `run.sh` with the defaults: 3 seeds × 10 ns of `emc-fixed`, `emc-r0` and `dmc-r0`, nine single-core runs at
 once, about 1.7 h wall time and 9.5 core-hours. The R0 packages are the first molecule of C0's boxes
@@ -87,6 +90,26 @@ once, about 1.7 h wall time and 9.5 core-hours. The R0 packages are the first mo
 emc-fixed=-21.84,0.03`. Pass: `emc-fixed` within 2 combined SE of −21.84; for the R0 cases, no relaxation
 failure and ⟨U_gas⟩ with an SE ≤ 0.05 kJ/mol. Their ΔH_vap needs C0's liquid ⟨U⟩, which ran with dual
 Nosé–Hoover (half-step thermostat; ADR 0032 "ΔH_vap corrections" lists the terms).
+
+**Result (2026-12-31).** CPU queue job `j20261230-212445-d228` ran `run.sh` with the defaults (author's go
+2026-12-30; this branch at c7eba04, whose engine and bridge code equal c055da6's: the binary reports
+`ucmd 0.0.0 (c055da698800)`). Job `j20261230-212456-70d0` ran `analyze.py OUT --reference
+emc-fixed=-21.84,0.03` (default `--skip-ps 500`); its output is `check_b.json`, unchanged. Nine runs of 10 ns,
+9.5 ns analysed each, 1 h 44 min wall time for the job.
+
+| case | ⟨U_gas⟩ (kJ/mol), mean of 3 seeds | seeds s1, s2, s3 (block errors) | kinetic T (K) | SCF iterations: mean, max; not converged |
+|---|---|---|---|---|
+| emc-fixed | **−21.858 ± 0.045** | −21.823 ± 0.051, −21.803 ± 0.083, −21.947 ± 0.052 | 292.0–292.5 | 0, 0; 0 |
+| emc-r0 | **−86.091 ± 0.022** | −86.123 ± 0.076, −86.103 ± 0.085, −86.048 ± 0.056 | 292.0–292.5 | 10.65, 13; 0 of 10⁷ per run |
+| dmc-r0 | **−54.634 ± 0.031** | −54.695 ± 0.048, −54.598 ± 0.029, −54.610 ± 0.051 | 292.6–292.8 | 9.96, 12; 0 of 10⁷ per run |
+
+- **emc-fixed:** −0.017 kJ/mol from the CPU engine's −21.84 ± 0.03, 0.32 combined SE: **agrees** (criterion 2).
+  The kinetic temperature matches the baseline's 292.4 K.
+- **R0 cases:** no relaxation failure in 9·10⁷ relaxations, and SE 0.022 and 0.031 kJ/mol, both ≤ 0.05:
+  **pass.**
+- **Speed:** 138 ns/day for R0's EMC on one core of a shared machine, inside §4's ±30 % of 146.
+- **Not a ΔH_vap.** These ⟨U_gas⟩ are not combined with a liquid here. The liquid half, with the corrections of
+  ADR 0032 item 5 or a liquid at the gas phase's integrator and time step, is the umbrella's task BW-1.
 
 ## 6. Not covered
 
