@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The gas phase of a Drude package (umbrella ADR 0032 draft): ⟨U_gas⟩ of one molecule with
+# The gas phase of a Drude package (umbrella ADR 0032): ⟨U_gas⟩ of one molecule with
 # Born–Oppenheimer Drude dynamics, `ucmd run` with the machine-profile key
 # `[backend] drude_dynamics = "scf"`. CPU only (OpenMM's Reference platform, one core per run).
 #
@@ -87,7 +87,7 @@ prepare() {
     cat > "$dir/run.toml" <<EOF
 spec_version = "$spec"
 system = "system.ucsys"
-title = "drude gas phase (ADR 0032 draft): $case, seed $seed"
+title = "drude gas phase (ADR 0032): $case, seed $seed"
 
 [run]
 integrator = "langevin-baoab"

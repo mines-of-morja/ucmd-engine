@@ -1,4 +1,4 @@
-"""Born–Oppenheimer dynamics of a Drude package in the gas phase (umbrella ADR 0032, draft).
+"""Born–Oppenheimer dynamics of a Drude package in the gas phase (umbrella ADR 0032).
 
 The Drude particles carry no inertia: before every force kick they are moved to the minimum of
 the energy with the atoms held fixed, and each atom moves with its full mass on that surface
@@ -41,7 +41,7 @@ from .model import ModelError
 from .package import Topology
 
 DRUDE_DYNAMICS = ("extended", "scf")
-# Proposed defaults, pending the author (umbrella ADR 0032 draft, Q32.2): the norm of the forces on
+# Defaults accepted by the author (umbrella ADR 0032, Q32.2): the norm of the forces on
 # all Drude particles after the relaxation (kJ/mol/nm), and the most iterations of one relaxation.
 SCF_TOLERANCE_KJMOL_NM = 1e-3
 SCF_MAX_ITERATIONS = 100

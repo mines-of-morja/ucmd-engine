@@ -5,13 +5,13 @@
   only with OpenMM's `DrudeNoseHooverIntegrator`, which samples one molecule in vacuum badly (deterministic,
   no centre-of-mass thermostat, no T_com to read a target from), and refused Langevin. C0 left ΔH_vap out for
   this reason.
-- **Design:** umbrella ADR 0032 (draft, awaiting the author; number provisional), amending ADR 0020: Drude
+- **Design:** umbrella ADR 0032 (accepted 2026-12-31), amending ADR 0020: Drude
   particles relaxed before every force kick, the atoms on that surface with Langevin BAOAB.
 - **Code:** `bridge/src/ucmd_bridge/drude_scf.py`, hooks in `openmm_backend.py` (`--drude-dynamics scf`,
   `--drude-scf-tolerance`, `--drude-scf-max-iterations`); machine-profile keys `[backend] drude_dynamics`
   and `drude_scf_tolerance_kjmol_nm` (`crates/ucmd-io/src/config.rs`), passed on by `ucmd run` only when set.
   Not in the spec: the run.toml key is proposed in the ADR, not made.
-- **Defaults proposed, pending the author (ADR 0032 Q32.2):** tolerance 10⁻³ kJ/mol/nm on the norm of the
+- **Defaults (ADR 0032 Q32.2, accepted 2026-12-31):** tolerance 10⁻³ kJ/mol/nm on the norm of the
   forces on all Drude particles, at most 100 iterations per relaxation (else the run stops with an
   emergency checkpoint).
 - **Versions:** OpenMM 8.6.1 (Reference platform), Python 3.13, engine and bridge of branch

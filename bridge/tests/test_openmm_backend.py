@@ -811,7 +811,7 @@ def test_rule_equal_overrides_build_the_same_forces() -> None:
     assert abs(e_ka - e_rule) > 1.0  # the real override changes the energy
 
 
-# -- a Drude molecule in the gas phase (`[backend] drude_dynamics = "scf"`, umbrella ADR 0032 draft)
+# -- a Drude molecule in the gas phase (`[backend] drude_dynamics = "scf"`, umbrella ADR 0032)
 
 
 def scf_profile(tmp: Path, extra: str = "") -> Path:

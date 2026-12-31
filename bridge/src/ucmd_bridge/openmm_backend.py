@@ -224,7 +224,7 @@ def check_constraint_start(top: Topology) -> None:
 
 def read_plan(run_toml: Path, drude_dynamics: str = "extended") -> Plan:
     """run.toml as this backend runs it. `drude_dynamics` is the bridge option of the same name
-    (`--drude-dynamics`, umbrella ADR 0032 draft): "extended" (default) or "scf"."""
+    (`--drude-dynamics`, umbrella ADR 0032): "extended" (default) or "scf"."""
     with run_toml.open("rb") as fh:
         raw = tomllib.load(fh)
     run = raw["run"]
@@ -284,7 +284,7 @@ def read_drude_table(raw: dict, drude_dynamics: str = "extended") -> dict | None
 
     With `drude_dynamics = "scf"` a langevin thermostat is accepted with the keys the spec
     requires for it (`temperature_K`, `friction_per_ps`); the Born–Oppenheimer dynamics do not use
-    them (no Drude thermostat), which the run log and the provenance say (ADR 0032 draft, item 3:
+    them (no Drude thermostat), which the run log and the provenance say (ADR 0032, item 3:
     the spec key that would replace them is proposed, not made)."""
     table = raw.get("drude")
     if table is None:
@@ -348,7 +348,7 @@ def check_drude_run(plan: Plan, top: Topology, drude_dynamics: str = "extended")
 
 
 def check_scf_run(plan: Plan, top: Topology) -> None:
-    """Born–Oppenheimer Drude dynamics (`--drude-dynamics scf`, ADR 0032 draft) is for one
+    """Born–Oppenheimer Drude dynamics (`--drude-dynamics scf`, ADR 0032) is for one
     molecule in the gas phase: Langevin BAOAB or NVE, nothing that would need more."""
     what = []
     if top.cell_nm is not None:
@@ -498,7 +498,7 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
 
 
 def scf_provenance(plan: Plan, tolerance: float, max_iterations: int) -> dict:
-    """Backend attributes of a run with `--drude-dynamics scf` (invariant 9; ADR 0032 draft)."""
+    """Backend attributes of a run with `--drude-dynamics scf` (invariant 9; ADR 0032)."""
     if plan.thermostat is None:
         atoms = "velocity Verlet of the atoms (NVE on the Born–Oppenheimer surface)"
     else:
@@ -517,7 +517,7 @@ def scf_provenance(plan: Plan, tolerance: float, max_iterations: int) -> dict:
         "kick by preconditioned conjugate gradients to a force norm below "
         f"{tolerance:g} kJ/mol/nm (at most {max_iterations} "
         f"iterations, else the run stops), each atom with its full mass; {atoms}; pair kernels as "
-        f"explicit pair lists (bridge option --drude-dynamics scf, ADR 0032 draft){unused}",
+        f"explicit pair lists (bridge option --drude-dynamics scf, ADR 0032){unused}",
         "drude_start": "Drude particles relaxed on the CPU platform with the atoms fixed, at rest",
         "drude_conformance": "checked",
     }
@@ -549,7 +549,7 @@ def run(args: argparse.Namespace) -> int:
     from .outputs import H5mdWriter, ThermoWriter, XyzWriter
 
     started = time.perf_counter()
-    # Born–Oppenheimer Drude particles (bridge option, ADR 0032 draft); callers that build their
+    # Born–Oppenheimer Drude particles (bridge option, ADR 0032); callers that build their
     # own Namespace without these attributes get today's dynamics
     drude_dynamics = getattr(args, "drude_dynamics", "extended")
     scf_tolerance = getattr(args, "drude_scf_tolerance", SCF_TOLERANCE_KJMOL_NM)
@@ -1098,7 +1098,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=DRUDE_DYNAMICS,
         default="extended",
         help="extended (default): Drude particles with mass and their own thermostat; scf: "
-        "Born–Oppenheimer, relaxed every step, for one molecule in the gas phase (ADR 0032 draft)",
+        "Born–Oppenheimer, relaxed every step, for one molecule in the gas phase (ADR 0032)",
     )
     p.add_argument(
         "--drude-scf-tolerance",

@@ -53,7 +53,7 @@ defines every term and the exclusions. In short:
 - **Dynamics:** `DrudeNoseHooverIntegrator` from `[thermostat]` (nose-hoover-chain) and `[drude]`
   (`temperature_K`, `tau_ps`), or NVE without a thermostat. A fresh run first relaxes the Drude
   particles with the atoms fixed.
-- **Gas phase (opt-in, not spec'd; umbrella ADR 0032 draft):** with `drude_dynamics = "scf"` in
+- **Gas phase (opt-in, not spec'd; umbrella ADR 0032):** with `drude_dynamics = "scf"` in
   the profile's `[backend]` (`--drude-dynamics scf`), one non-periodic molecule runs
   Born–Oppenheimer dynamics: the Drude particles are relaxed before every force kick
   (`drude_scf.py`; force norm below `drude_scf_tolerance_kjmol_nm`, default 10⁻³ kJ/mol/nm,

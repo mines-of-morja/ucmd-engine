@@ -603,13 +603,13 @@ pub struct BackendSection {
     /// How the OpenMM backend moves Drude particles: "extended" (its default: Drude particles
     /// with mass and their own thermostat) or "scf" (Born–Oppenheimer: relaxed before every
     /// force kick; one non-periodic molecule, the gas phase of ΔH_vap). Not in the spec: the
-    /// interim place of the `[drude]` key proposed in umbrella ADR 0032 (draft). Passed on as
+    /// interim place of the `[drude]` key proposed in umbrella ADR 0032. Passed on as
     /// `--drude-dynamics` only when set.
     #[serde(default)]
     pub drude_dynamics: Option<String>,
     /// With `drude_dynamics = "scf"`: the norm of the forces on all Drude particles (kJ/mol/nm)
-    /// below which a relaxation has converged. Without it the bridge's default applies (proposed,
-    /// pending the author). Passed on as `--drude-scf-tolerance`.
+    /// below which a relaxation has converged. Without it the bridge's default applies (10⁻³,
+    /// umbrella ADR 0032). Passed on as `--drude-scf-tolerance`.
     #[serde(default)]
     pub drude_scf_tolerance_kjmol_nm: Option<f64>,
 }
@@ -749,7 +749,7 @@ mod tests {
         assert!(p.backend.is_none());
     }
 
-    /// The Drude keys of `[backend]` (umbrella ADR 0032 draft): read when they make sense,
+    /// The Drude keys of `[backend]` (umbrella ADR 0032): read when they make sense,
     /// refused otherwise; a profile without them reads as before.
     #[test]
     fn the_drude_keys_of_the_backend_are_checked() {

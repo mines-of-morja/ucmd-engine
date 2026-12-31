@@ -220,7 +220,7 @@ fn the_backend_reference_covers_all_particles() {
 }
 
 /// The Drude keys of the machine profile's `[backend]` reach the bridge as its options
-/// (umbrella ADR 0032 draft), and a profile without them hands over the command line as before.
+/// (umbrella ADR 0032), and a profile without them hands over the command line as before.
 #[cfg(unix)]
 #[test]
 fn the_backend_drude_keys_are_passed_on_only_when_set() {

@@ -1,5 +1,5 @@
 """Born–Oppenheimer dynamics of Drude packages in the gas phase (`--drude-dynamics scf`, umbrella
-ADR 0032 draft).
+ADR 0032).
 
 Model and integrator tests on OpenMM's Reference platform: the pair lists equal the pair kernels,
 the relaxation reaches the Drude minimum, NVE on the Born–Oppenheimer surface conserves energy to
