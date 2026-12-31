@@ -809,3 +809,81 @@ def test_rule_equal_overrides_build_the_same_forces() -> None:
     assert e_tab == pytest.approx(e_rule, rel=1e-12)
     assert np.abs(f_tab - f_rule).max() <= 1e-12 * np.abs(f_rule).max()
     assert abs(e_ka - e_rule) > 1.0  # the real override changes the energy
+
+
+# -- a Drude molecule in the gas phase (`[backend] drude_dynamics = "scf"`, umbrella ADR 0032)
+
+
+def scf_profile(tmp: Path, extra: str = "") -> Path:
+    profile = tmp / "machine.toml"
+    profile.write_text(
+        f'[executables]\nucmd-openmm = "{BRIDGE_EXE}"\n\n[backend]\nkind = "openmm"\n'
+        f'platform = "Reference"\ndrude_dynamics = "scf"\n{extra}'
+    )
+    return profile
+
+
+def conformance_numbers(stderr: str) -> tuple[float, float]:
+    line = next(x for x in stderr.splitlines() if "conformance with" in x)
+    energy = float(line.split("energy ")[1].split(",")[0])
+    forces = float(line.split("forces ")[1].split(" ")[0])
+    return energy, forces
+
+
+def test_a_drude_molecule_in_the_gas_phase_runs_through_ucmd(tmp_path: Path) -> None:
+    """One EC with its Drude particles, Langevin BAOAB on the Born–Oppenheimer surface: the
+    profile's keys reach the bridge, and the bridge's System (pair lists, the cores with the atom
+    masses) reproduces the engine's reference single point."""
+    from test_drude_scf import RUN as SCF_RUN
+    from test_drude_scf import package as drude_package
+
+    drude_package(tmp_path)
+    (tmp_path / "run.toml").write_text(SCF_RUN.format(steps=200))
+    r = ucmd(tmp_path, scf_profile(tmp_path, "drude_scf_tolerance_kjmol_nm = 5e-4\n"))
+    assert r.returncode == 0, r.stderr
+    energy_rel, force_rel = conformance_numbers(r.stderr)
+    # double precision on both sides and the same terms; the hand-off allows 1e-6 and 1e-5
+    assert energy_rel < 1e-12 and force_rel < 1e-12, (energy_rel, force_rel)
+    assert "drude dynamics: scf" in r.stderr and "below 0.0005 kJ/mol/nm" in r.stderr
+    assert "drude scf: 200 relaxations" in r.stderr and "0 not converged" in r.stderr
+    names, rows = thermo(tmp_path)
+    assert (rows[:, names.index("drude_temperature_K")] == 0.0).all()
+
+
+def test_the_engine_finds_the_drude_particles_of_the_bridge_relaxed(tmp_path: Path) -> None:
+    """`ucmd singlepoint` (the CPU engine) at the positions of all particles after 20 Born–
+    Oppenheimer steps of the bridge: the same energy and forces, and the forces on the Drude
+    particles, in the engine's own evaluation, below the relaxation's tolerance."""
+    import openmm as mm
+    from test_drude_scf import RUN as SCF_RUN
+    from test_drude_scf import package as drude_package
+    from test_drude_scf import scf_context, thermal_velocities
+
+    from ucmd_bridge.drude_scf import SCF_TOLERANCE_KJMOL_NM, scf_integrator
+    from ucmd_bridge.package import load
+
+    drude_package(tmp_path)
+    (tmp_path / "run.toml").write_text(SCF_RUN.format(steps=10))
+    top = load(tmp_path / "system.ucsys")
+    integ = scf_integrator(0.001)  # NVE
+    c, system = scf_context(top, integ)
+    c.setVelocities(thermal_velocities(top, system.getNumParticles()))
+    integ.step(20)
+    s = c.getState(getPositions=True, getEnergy=True, getForces=True)
+    x = np.asarray(s.getPositions(asNumpy=True).value_in_unit(mm.unit.nanometer))
+    f = np.asarray(s.getForces(asNumpy=True)._value)
+    np.save(tmp_path / "x.npy", x)
+    (tmp_path / "machine.toml").write_text("")
+    r = subprocess.run(
+        [str(UCMD), "singlepoint", "run.toml", "--positions", "x.npy", "--particle-forces",
+         "p.npy"],
+        cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "UCMD_MACHINE_PROFILE": str(tmp_path / "machine.toml")},
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    report = json.loads(r.stdout)
+    p = np.load(tmp_path / "p.npy")
+    assert p.shape == x.shape
+    assert report["energy_kjmol"] == pytest.approx(s.getPotentialEnergy()._value, rel=1e-12)
+    assert np.abs(p - f).max() <= 1e-12 * np.abs(f).max()
+    assert np.linalg.norm(p[top.n_atoms :]) < SCF_TOLERANCE_KJMOL_NM

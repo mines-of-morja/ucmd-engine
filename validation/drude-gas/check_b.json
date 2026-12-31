@@ -1,0 +1,102 @@
+{
+ "skip_ps": 500.0,
+ "cases": {
+  "dmc-r0": {
+   "runs": {
+    "s1": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -54.69523229108702,
+     "se_block_kjmol": 0.04814561429965604,
+     "drude_temperature_K_max": 0.0,
+     "temperature_K_mean": 292.622713963432
+    },
+    "s2": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -54.59813059655991,
+     "se_block_kjmol": 0.029481660186453585,
+     "drude_temperature_K_max": 0.0,
+     "temperature_K_mean": 292.5984225924464
+    },
+    "s3": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -54.60965126071571,
+     "se_block_kjmol": 0.05083799189393234,
+     "drude_temperature_K_max": 0.0,
+     "temperature_K_mean": 292.82483232395447
+    }
+   },
+   "u_kjmol": -54.634338049454215,
+   "se_kjmol": 0.03062821642251599,
+   "se_from": "spread of the seeds / sqrt(n)"
+  },
+  "emc-fixed": {
+   "runs": {
+    "s1": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -21.822556649197693,
+     "se_block_kjmol": 0.05144620776573003,
+     "temperature_K_mean": 292.05879582590705
+    },
+    "s2": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -21.802593994022736,
+     "se_block_kjmol": 0.08331357083522775,
+     "temperature_K_mean": 292.4961377767392
+    },
+    "s3": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -21.947278785701652,
+     "se_block_kjmol": 0.051987346196086394,
+     "temperature_K_mean": 292.01086441054304
+    }
+   },
+   "u_kjmol": -21.857476476307358,
+   "se_kjmol": 0.04526944510307002,
+   "se_from": "spread of the seeds / sqrt(n)",
+   "reference": {
+    "u_kjmol": -21.84,
+    "se_kjmol": 0.03
+   },
+   "difference_kjmol": -0.01747647630735827,
+   "difference_in_se": -0.32180495640115686,
+   "agrees": true
+  },
+  "emc-r0": {
+   "runs": {
+    "s1": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -86.12307497003738,
+     "se_block_kjmol": 0.07629677674671491,
+     "drude_temperature_K_max": 0.0,
+     "temperature_K_mean": 291.99934995146367
+    },
+    "s2": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -86.10289954218331,
+     "se_block_kjmol": 0.08461383220487712,
+     "drude_temperature_K_max": 0.0,
+     "temperature_K_mean": 292.4495342781128
+    },
+    "s3": {
+     "rows": 95001,
+     "ps": 9500.000002,
+     "u_kjmol": -86.04811435763932,
+     "se_block_kjmol": 0.05624427360559472,
+     "drude_temperature_K_max": 0.0,
+     "temperature_K_mean": 292.4816164187219
+    }
+   },
+   "u_kjmol": -86.09136295662,
+   "se_kjmol": 0.022394887494080685,
+   "se_from": "spread of the seeds / sqrt(n)"
+  }
+ }
+}

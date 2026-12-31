@@ -78,6 +78,18 @@ from .drude import (
     start_positions,
     start_velocities,
 )
+from .drude_scf import (
+    DRUDE_DYNAMICS,
+    SCF_MAX_ITERATIONS,
+    SCF_TOLERANCE_KJMOL_NM,
+    check_drude_groups,
+    check_scf,
+    scf_integrator,
+    scf_statistics,
+    scf_system,
+    set_scf_variables,
+    zero_drude_velocities,
+)
 from .identity import DEFAULT_MAX_MOVE_NM, Tracker
 from .integrators import bath_energy, langevin_baoab, nose_hoover_chain, velocity_verlet
 from .model import ModelError, NonbondedSettings, build_system, tail_virial_v
@@ -213,7 +225,9 @@ def check_constraint_start(top: Topology) -> None:
         )
 
 
-def read_plan(run_toml: Path) -> Plan:
+def read_plan(run_toml: Path, drude_dynamics: str = "extended") -> Plan:
+    """run.toml as this backend runs it. `drude_dynamics` is the bridge option of the same name
+    (`--drude-dynamics`, umbrella ADR 0032): "extended" (default) or "scf"."""
     with run_toml.open("rb") as fh:
         raw = tomllib.load(fh)
     run = raw["run"]
@@ -264,12 +278,17 @@ def read_plan(run_toml: Path) -> Plan:
         thermo=output.get("thermo"),
         trajectory=output.get("trajectory"),
         checkpoint=output.get("checkpoint"),
-        drude=read_drude_table(raw),
+        drude=read_drude_table(raw, drude_dynamics),
     )
 
 
-def read_drude_table(raw: dict) -> dict | None:
-    """The `[drude]` table of run.toml, checked against spec 0.2.0, run-config.md."""
+def read_drude_table(raw: dict, drude_dynamics: str = "extended") -> dict | None:
+    """The `[drude]` table of run.toml, checked against spec 0.2.0, run-config.md.
+
+    With `drude_dynamics = "scf"` a langevin thermostat is accepted with the keys the spec
+    requires for it (`temperature_K`, `friction_per_ps`); the Born–Oppenheimer dynamics do not use
+    them (no Drude thermostat), which the run log and the provenance say (ADR 0032, item 3:
+    the spec key that would replace them is proposed, not made)."""
     table = raw.get("drude")
     if table is None:
         return None
@@ -298,6 +317,11 @@ def read_drude_table(raw: dict) -> dict | None:
         if missing or "friction_per_ps" in table:
             raise ConfigError("[drude] needs temperature_K and tau_ps with nose-hoover-chain, "
                               "and no friction_per_ps")  # fmt: skip
+    elif kind == "langevin" and drude_dynamics == "scf":
+        missing = {"temperature_K", "friction_per_ps"} - set(table)
+        if missing or "tau_ps" in table:
+            raise ConfigError("[drude] needs temperature_K and friction_per_ps with langevin, "
+                              "and no tau_ps")  # fmt: skip
     else:
         raise ConfigError(
             f"E_UNSUPPORTED  [drude] with kind = {kind!r}: this backend runs Drude particles with "
@@ -306,13 +330,16 @@ def read_drude_table(raw: dict) -> dict | None:
     return table
 
 
-def check_drude_run(plan: Plan, top: Topology) -> None:
+def check_drude_run(plan: Plan, top: Topology, drude_dynamics: str = "extended") -> None:
     """What a package with Drude particles asks of run.toml, and what this backend leaves out."""
     if (top.drude is None) != (plan.drude is None):
         raise ConfigError(
             "E_INCOMPATIBLE  a package with Drude particles needs a [drude] table in run.toml, "
             "and [drude] needs such a package"
         )
+    if drude_dynamics == "scf":
+        check_scf_run(plan, top)
+        return
     if top.drude is None:
         return
     if plan.thermostat is not None and plan.thermostat["kind"] != "nose-hoover-chain":
@@ -321,6 +348,30 @@ def check_drude_run(plan: Plan, top: Topology) -> None:
         raise ConfigError("E_UNSUPPORTED  Drude particles run with velocity-verlet")
     if top.constraints:
         raise ConfigError("E_UNSUPPORTED  Drude particles together with constraints")
+
+
+def check_scf_run(plan: Plan, top: Topology) -> None:
+    """Born–Oppenheimer Drude dynamics (`--drude-dynamics scf`, ADR 0032) is for one
+    molecule in the gas phase: Langevin BAOAB or NVE, nothing that would need more."""
+    what = []
+    if top.cell_nm is not None:
+        what.append("a periodic package")
+    if plan.barostat is not None:
+        what.append("a barostat")
+    if top.constraints:
+        what.append("constraints")
+    if plan.remove_com_every:
+        what.append("remove_com_every > 0")
+    kind = None if plan.thermostat is None else plan.thermostat["kind"]
+    if kind not in (None, "langevin"):
+        what.append(f"the {kind} thermostat")
+    if kind is None and plan.integrator != "velocity-verlet":
+        what.append(f"integrator {plan.integrator!r} without a thermostat")
+    if what:
+        raise ConfigError(
+            "E_UNSUPPORTED  --drude-dynamics scf (gas phase: one non-periodic molecule, Langevin "
+            f"BAOAB or NVE) with {', '.join(what)}"
+        )
 
 
 # POL-D3p: how the barostat treats core–Drude pairs (spec 0.2.0 does not say; ADR 0026 "Not
@@ -476,6 +527,32 @@ def offset_text(check: dict) -> str:
     )
 
 
+def scf_provenance(plan: Plan, tolerance: float, max_iterations: int) -> dict:
+    """Backend attributes of a run with `--drude-dynamics scf` (invariant 9; ADR 0032)."""
+    if plan.thermostat is None:
+        atoms = "velocity Verlet of the atoms (NVE on the Born–Oppenheimer surface)"
+    else:
+        atoms = (
+            f"Langevin BAOAB of the atoms, {plan.temperature_K} K, friction "
+            f"{plan.thermostat['friction_per_ps']} ps⁻¹"
+        )
+    unused = ""
+    if plan.drude and plan.thermostat is not None:
+        unused = (
+            "; [drude] temperature_K and friction_per_ps of run.toml are not used (no Drude "
+            "thermostat; the spec key that would replace them is proposed in ADR 0032)"
+        )
+    return {
+        "drude_dynamics": "scf: Born–Oppenheimer, Drude particles relaxed before every force "
+        "kick by preconditioned conjugate gradients to a force norm below "
+        f"{tolerance:g} kJ/mol/nm (at most {max_iterations} "
+        f"iterations, else the run stops), each atom with its full mass; {atoms}; pair kernels as "
+        f"explicit pair lists (bridge option --drude-dynamics scf, ADR 0032){unused}",
+        "drude_start": "Drude particles relaxed on the CPU platform with the atoms fixed, at rest",
+        "drude_conformance": "checked",
+    }
+
+
 def drude_provenance(plan: Plan, integrator) -> dict:
     """Backend attributes of a Drude run (invariant 9)."""
     if plan.thermostat is None:
@@ -502,13 +579,25 @@ def run(args: argparse.Namespace) -> int:
     from .outputs import H5mdWriter, ThermoWriter, XyzWriter
 
     started = time.perf_counter()
-    plan = read_plan(Path(args.run_toml))
+    # Born–Oppenheimer Drude particles (bridge option, ADR 0032); callers that build their
+    # own Namespace without these attributes get today's dynamics
+    drude_dynamics = getattr(args, "drude_dynamics", "extended")
+    scf_tolerance = getattr(args, "drude_scf_tolerance", SCF_TOLERANCE_KJMOL_NM)
+    scf_max_iterations = getattr(args, "drude_scf_max_iterations", SCF_MAX_ITERATIONS)
+    scf = drude_dynamics == "scf"
+    if not (scf_tolerance > 0.0 and math.isfinite(scf_tolerance)) or scf_max_iterations < 1:
+        raise ConfigError(
+            "--drude-scf-tolerance must be a finite number > 0, --drude-scf-max-iterations ≥ 1"
+        )
+    plan = read_plan(Path(args.run_toml), drude_dynamics)
     track_steps = track_every_steps(plan.dt_ps)
     top: Topology = load_package(system_path(plan))
-    check_drude_run(plan, top)
+    check_drude_run(plan, top, drude_dynamics)
     n_atoms = top.n_atoms
     settings = NonbondedSettings.from_provider(plan.provider)
     system, electrostatics = build_system(top, settings)
+    if scf:
+        system = scf_system(system, top)
     masses = np.array([system.getParticleMass(i)._value for i in range(system.getNumParticles())])
     periodic = top.cell_nm is not None
     if (plan.thermo or {}).get("pressure_molecular") and not (periodic and args.pressure_every):
@@ -549,7 +638,14 @@ def run(args: argparse.Namespace) -> int:
         check_constraint_start(top)
     if kind == "nose-hoover-chain":
         tau = float(plan.thermostat["tau_ps"])
-    if top.drude is not None and kind == "nose-hoover-chain":
+    if scf:
+        friction = float(plan.thermostat["friction_per_ps"]) if langevin else None
+        integrator = scf_integrator(
+            plan.dt_ps, temperature, friction, scf_tolerance, scf_max_iterations
+        )  # fmt: skip
+        if langevin:
+            integrator.setRandomNumberSeed(plan.seed % 2**31)
+    elif top.drude is not None and kind == "nose-hoover-chain":
         integrator = mm.DrudeNoseHooverIntegrator(
             temperature, 1.0 / tau, float(plan.drude["temperature_K"]),
             1.0 / float(plan.drude["tau_ps"]), plan.dt_ps, chain,
@@ -567,6 +663,8 @@ def run(args: argparse.Namespace) -> int:
     constraint_tolerance = 1e-10 if args.precision == "double" else 1e-6
     integrator.setConstraintTolerance(constraint_tolerance)
 
+    if scf and args.precision != "double":
+        raise ConfigError("E_UNSUPPORTED  --drude-dynamics scf runs in double precision")
     if args.precision != "double" and plan.thermostat is None:
         raise ConfigError(
             f"{args.precision} precision is for thermostatted production runs (ADR 0012); "
@@ -579,6 +677,8 @@ def run(args: argparse.Namespace) -> int:
         if args.device is not None:
             properties["DeviceIndex"] = args.device
     context = mm.Context(system, integrator, platform, properties)
+    if scf:
+        set_scf_variables(integrator, top, len(masses))
     if top.drude is not None and periodic:  # the barostat and molecular pressure need pairs
         split = split_drude_pairs(top, context.getMolecules())
         if split:
@@ -627,6 +727,11 @@ def run(args: argparse.Namespace) -> int:
             raise ConfigError("E_RESTART_MISMATCH  the package differs from the checkpoint's")
         if meta["run_config_sha256"] != plan.fingerprint() and not args.force:
             raise ConfigError("E_RESTART_MISMATCH  the run configuration differs (use --force)")
+        if meta.get("drude_dynamics", "extended") != drude_dynamics and not args.force:
+            raise ConfigError(
+                f"E_RESTART_MISMATCH  the checkpoint was written with --drude-dynamics "
+                f"{meta.get('drude_dynamics', 'extended')} (use --force)"
+            )
         context.loadCheckpoint(blob)
         restart_step = int(meta["step"])
         restart_slots = meta.get("identity_molecule_slots")  # absent in checkpoints before the fix
@@ -647,7 +752,7 @@ def run(args: argparse.Namespace) -> int:
             if top.drude is not None:  # drawn for the atoms, with their total mass: the centre of
                 v = context.getState(getVelocities=True).getVelocities(asNumpy=True)  # mass of
                 v = np.asarray(v.value_in_unit(unit.nanometer / unit.picosecond))  # each pair
-                v = atom_velocities(top, masses, v)
+                v = v[:n_atoms] if scf else atom_velocities(top, masses, v)  # scf: core = atom
                 v -= (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
                 context.setVelocities(start_velocities(top, v))
             else:
@@ -659,12 +764,16 @@ def run(args: argparse.Namespace) -> int:
             v = top.velocities_nm_ps
             v = v - (top.masses_amu[:, None] * v).sum(0) / top.masses_amu.sum()
             context.setVelocities(v if top.drude is None else start_velocities(top, v))
+        if scf:  # the Drude particles carry no kinetic energy
+            zero_drude_velocities(context, top)
         if constrained:  # the start on the constraints, as the reference backend (E2.5)
             context.applyConstraints(constraint_tolerance)
             context.applyVelocityConstraints(constraint_tolerance)
         context.setStepCount(0)
         context.setTime(0.0)
     step = context.getStepCount()
+    if scf:  # on the start state: the relaxation must see every force on a Drude particle
+        check_drude_groups(context, top)
 
     # outputs
     plan.out_dir.mkdir(parents=True, exist_ok=True)
@@ -706,7 +815,8 @@ def run(args: argparse.Namespace) -> int:
             "identity_tracking": f"positions read every {track_steps} steps (every "
             f"{track_every_steps(plan.dt_ps, 0.0)} during the first {TRACK_WARMUP_PS:g} ps); "
             f"molecules matched by atom RMSD, limit {DEFAULT_MAX_MOVE_NM} nm (identity.py)",
-            **(drude_provenance(plan, integrator) if top.drude is not None else {}),
+            **(scf_provenance(plan, scf_tolerance, scf_max_iterations) if scf else {}),
+            **(drude_provenance(plan, integrator) if top.drude is not None and not scf else {}),
             **environment(),
             **{k: v for k, v in check.items() if isinstance(v, (int, float, str))},
         },
@@ -775,6 +885,7 @@ def run(args: argparse.Namespace) -> int:
             "platform": args.platform,
             "precision": args.precision,
             "openmm_version": mm.__version__,
+            **({"drude_dynamics": "scf"} if scf else {}),
         }
 
     drude_max = [0.0]  # largest core–Drude distance on the observed rows (nm)
@@ -807,6 +918,8 @@ def run(args: argparse.Namespace) -> int:
         if need_d:  # OpenMM's value leaves out the relative motion with its Drude integrator
             v = state.getVelocities(asNumpy=True).value_in_unit(unit.nanometer / unit.picosecond)
             k_atoms, k_drude = kinetic_parts(top, masses, np.asarray(v))
+            if scf:  # Drude particles at rest: no relative motion, the cores carry the atoms
+                k_atoms, k_drude = k, 0.0
             k = k_atoms + k_drude  # units.md §4: K is that of all particles
         conserved = k + u
         if kind == "nose-hoover-chain" and top.drude is not None and s == 0:
@@ -888,6 +1001,15 @@ def run(args: argparse.Namespace) -> int:
             f"{check['conformance_force_relative']:.1e} (relative){offset_text(check)}",
             file=sys.stderr, flush=True,
         )  # fmt: skip
+    if scf:
+        print(
+            f"  drude dynamics: scf (Born–Oppenheimer), relaxed to a force norm below "
+            f"{scf_tolerance:g} kJ/mol/nm within {scf_max_iterations} "
+            "iterations"
+            + ("; [drude] temperature_K and friction_per_ps are not used" if plan.drude and
+               plan.thermostat is not None else ""),
+            file=sys.stderr, flush=True,
+        )  # fmt: skip
     stop = Stop()
     last_good = [(meta(), context.createCheckpoint())]
     first = step
@@ -901,6 +1023,8 @@ def run(args: argparse.Namespace) -> int:
             nxt = min([plan.steps, *((step // e + 1) * e for e in events_now)])
             integrator.step(nxt - step)
             step = nxt
+            if scf:
+                check_scf(integrator, step)
             observe(step, last_good)
     except Exception as exc:  # OpenMM reports NaN coordinates etc. as exceptions
         write_checkpoint(emergency_path, *last_good[0])
@@ -931,6 +1055,13 @@ def run(args: argparse.Namespace) -> int:
     if top.drude is not None:
         print(f"drude: largest core–Drude distance on the written rows {drude_max[0]:.5f} nm",
               file=sys.stderr)  # fmt: skip
+    if scf:
+        st = scf_statistics(integrator)
+        print(
+            f"drude scf: {st['relaxations']} relaxations, {st['iterations_mean']:.2f} iterations "
+            f"on average, at most {st['iterations_max']}, {st['failures']} not converged",
+            file=sys.stderr,
+        )
     if status == 0:
         print(f"done: {done} steps in {elapsed:.2f} s ({rate:.1f} ns/day)", file=sys.stderr)
     return status
@@ -994,6 +1125,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--device")
     p.add_argument("--restart")
     p.add_argument("--force", action="store_true")
+    p.add_argument(
+        "--drude-dynamics",
+        choices=DRUDE_DYNAMICS,
+        default="extended",
+        help="extended (default): Drude particles with mass and their own thermostat; scf: "
+        "Born–Oppenheimer, relaxed every step, for one molecule in the gas phase (ADR 0032)",
+    )
+    p.add_argument(
+        "--drude-scf-tolerance",
+        type=float,
+        default=SCF_TOLERANCE_KJMOL_NM,
+        help="scf: norm of the forces on all Drude particles after a relaxation, kJ/mol/nm "
+        "(default proposed, pending the author)",
+    )
+    p.add_argument(
+        "--drude-scf-max-iterations",
+        type=int,
+        default=SCF_MAX_ITERATIONS,
+        help="scf: iterations of one relaxation before the run stops (default proposed, pending "
+        "the author)",
+    )
     p.add_argument(
         "--pressure-every",
         type=int,

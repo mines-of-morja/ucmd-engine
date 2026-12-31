@@ -219,6 +219,47 @@ fn the_backend_reference_covers_all_particles() {
     assert_eq!(bits(&handed), bits(&again));
 }
 
+/// The Drude keys of the machine profile's `[backend]` reach the bridge as its options
+/// (umbrella ADR 0032), and a profile without them hands over the command line as before.
+#[cfg(unix)]
+#[test]
+fn the_backend_drude_keys_are_passed_on_only_when_set() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = run_dir("drude-backend-options");
+    let fake = dir.join("fake-openmm.sh");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args.txt\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = |extra: &str| {
+        let text = format!(
+            "[executables]\nucmd-openmm = \"{}\"\n\n[backend]\nkind = \"openmm\"\nplatform = \"Reference\"\n{extra}",
+            fake.display()
+        );
+        std::fs::write(dir.join("machine.toml"), text).unwrap();
+        let output = ucmd(&dir, &["run", "run.toml"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read_to_string(dir.join("args.txt")).unwrap()
+    };
+    let plain = profile("");
+    assert!(!plain.contains("--drude"), "{plain}");
+    assert!(
+        plain.contains("--platform Reference --precision double"),
+        "{plain}"
+    );
+    let scf = profile("drude_dynamics = \"scf\"\ndrude_scf_tolerance_kjmol_nm = 1e-5\n");
+    assert!(
+        scf.contains("--drude-dynamics scf --drude-scf-tolerance 0.00001"),
+        "{scf}"
+    );
+}
+
 #[test]
 fn drude_keys_need_spec_0_2() {
     let dir = run_dir("drude-in-0-1");

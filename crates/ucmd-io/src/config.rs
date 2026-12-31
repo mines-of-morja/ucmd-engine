@@ -585,7 +585,7 @@ pub struct MachineProfile {
 ///
 /// `kind = "reference"` (default) is the engine itself. `kind = "openmm"` hands the run to the
 /// external program `[executables] ucmd-openmm` (the OpenMM bridge) after a conformance single
-/// point; `platform`, `precision` and `device` are passed to it.
+/// point; `platform`, `precision`, `device` and the Drude keys are passed to it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendSection {
@@ -600,6 +600,18 @@ pub struct BackendSection {
     /// Device index on the platform, e.g. "0".
     #[serde(default)]
     pub device: Option<String>,
+    /// How the OpenMM backend moves Drude particles: "extended" (its default: Drude particles
+    /// with mass and their own thermostat) or "scf" (Born–Oppenheimer: relaxed before every
+    /// force kick; one non-periodic molecule, the gas phase of ΔH_vap). Not in the spec: the
+    /// interim place of the `[drude]` key proposed in umbrella ADR 0032. Passed on as
+    /// `--drude-dynamics` only when set.
+    #[serde(default)]
+    pub drude_dynamics: Option<String>,
+    /// With `drude_dynamics = "scf"`: the norm of the forces on all Drude particles (kJ/mol/nm)
+    /// below which a relaxation has converged. Without it the bridge's default applies (10⁻³,
+    /// umbrella ADR 0032). Passed on as `--drude-scf-tolerance`.
+    #[serde(default)]
+    pub drude_scf_tolerance_kjmol_nm: Option<f64>,
 }
 
 impl MachineProfile {
@@ -651,6 +663,9 @@ impl MachineProfile {
                 ));
             }
         }
+        if let Some(b) = &profile.backend {
+            check_drude_dynamics(b, &location)?;
+        }
         if let Some((name, exe)) = profile.executables.iter().find(|(_, p)| !p.is_absolute()) {
             return Err(SpecError::new(
                 ErrorCode::Path,
@@ -663,6 +678,28 @@ impl MachineProfile {
         }
         Ok(profile)
     }
+}
+
+/// The Drude keys of `[backend]`: only for the OpenMM backend (the reference backend runs no
+/// Drude dynamics, and a key it would ignore must not pass silently, invariant 7), a known mode,
+/// and a tolerance only with "scf", finite and positive.
+fn check_drude_dynamics(b: &BackendSection, location: &str) -> Result<(), SpecError> {
+    if b.drude_dynamics.is_none() && b.drude_scf_tolerance_kjmol_nm.is_none() {
+        return Ok(());
+    }
+    let mode = b.drude_dynamics.as_deref();
+    let ok = b.kind == "openmm"
+        && mode.is_none_or(|m| ["extended", "scf"].contains(&m))
+        && b.drude_scf_tolerance_kjmol_nm
+            .is_none_or(|t| mode == Some("scf") && finite_positive(t));
+    if ok {
+        return Ok(());
+    }
+    Err(SpecError::new(
+        ErrorCode::Schema,
+        "backend: drude_dynamics (\"extended\" or \"scf\") and drude_scf_tolerance_kjmol_nm (> 0, with \"scf\") are keys of kind = \"openmm\"",
+        location,
+    ))
 }
 
 #[cfg(test)]
@@ -710,6 +747,39 @@ mod tests {
         assert!(p.backend.is_none());
         let p = MachineProfile::load_from(None, None, Some(d.join("nope.toml"))).unwrap();
         assert!(p.backend.is_none());
+    }
+
+    /// The Drude keys of `[backend]` (umbrella ADR 0032): read when they make sense,
+    /// refused otherwise; a profile without them reads as before.
+    #[test]
+    fn the_drude_keys_of_the_backend_are_checked() {
+        let d = scratch("drude");
+        let read = |text: &str| {
+            let path = d.join("p.toml");
+            std::fs::write(&path, text).unwrap();
+            MachineProfile::from_file(&path)
+        };
+        let openmm = "[backend]\nkind = \"openmm\"\n";
+        let b = read(openmm).unwrap().backend.unwrap();
+        assert_eq!(b.drude_dynamics, None);
+        assert_eq!(b.drude_scf_tolerance_kjmol_nm, None);
+        let text =
+            format!("{openmm}drude_dynamics = \"scf\"\ndrude_scf_tolerance_kjmol_nm = 1e-5\n");
+        let b = read(&text).unwrap().backend.unwrap();
+        assert_eq!(b.drude_dynamics.as_deref(), Some("scf"));
+        assert_eq!(b.drude_scf_tolerance_kjmol_nm, Some(1e-5));
+        assert!(read(&format!("{openmm}drude_dynamics = \"extended\"\n")).is_ok());
+        for wrong in [
+            format!("{openmm}drude_dynamics = \"bo\"\n"),
+            format!("{openmm}drude_scf_tolerance_kjmol_nm = 1e-3\n"),
+            format!("{openmm}drude_dynamics = \"extended\"\ndrude_scf_tolerance_kjmol_nm = 1e-3\n"),
+            format!("{openmm}drude_dynamics = \"scf\"\ndrude_scf_tolerance_kjmol_nm = nan\n"),
+            format!("{openmm}drude_dynamics = \"scf\"\ndrude_scf_tolerance_kjmol_nm = 0.0\n"),
+            "[backend]\nkind = \"reference\"\ndrude_dynamics = \"scf\"\n".to_string(),
+        ] {
+            let err = read(&wrong).unwrap_err();
+            assert!(err.to_string().contains("drude_dynamics"), "{wrong}: {err}");
+        }
     }
 
     /// Spec 0.1.1 added `pressure_tensor` to `[output.thermo]`, 0.1.3 `pressure_molecular`. Without them the resolved

@@ -640,6 +640,13 @@ fn run_external_backend(
     if let Some(d) = &backend.device {
         command.arg("--device").arg(d);
     }
+    // only when set, so that the command line of every other run stays as it was
+    if let Some(m) = &backend.drude_dynamics {
+        command.arg("--drude-dynamics").arg(m);
+    }
+    if let Some(t) = backend.drude_scf_tolerance_kjmol_nm {
+        command.arg("--drude-scf-tolerance").arg(t.to_string());
+    }
     if let Some(r) = restart {
         command.arg("--restart").arg(r);
     }
