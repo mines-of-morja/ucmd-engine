@@ -8,7 +8,9 @@
 - **Model identity:** it first evaluates the configuration in `--reference` (written by `ucmd run`
   with the CPU reference backend) and refuses to run unless energy and forces agree within the
   tolerances given there (ADR 0010: 1e-6 and 1e-5 relative), with forces to 2e-4 in mixed or
-  single precision (ADR 0012, FORCE_TOLERANCE).
+  single precision (ADR 0012, FORCE_TOLERANCE). On a GPU in double precision the energy offset of
+  OpenMM's 32-bit charge storage is computed from the package, printed and subtracted, and the
+  same limit holds for the rest (charge_storage.py; note of 2026-12-31 in ADR 0012).
 - **The engine's integrators:** velocity Verlet, the Nosé–Hoover chain and Langevin BAOAB run as
   OpenMM CustomIntegrators with the engine's operator splittings and full-step velocities
   (`integrators.py`). OpenMM's own integrators keep half-step velocities, and their thermostat
@@ -62,6 +64,7 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
+from .charge_storage import charge_storage_offset, predicts_offset
 from .constants import BAR_PER_KJMOL_NM3, BOLTZMANN_KJMOL_K
 from .drude import (
     atom_forces,
@@ -409,8 +412,13 @@ def environment() -> dict:
     return out
 
 
-def conformance(context, reference: Path, unit, precision: str) -> dict:
-    """Evaluate the reference configuration and compare with the CPU reference backend."""
+def conformance(context, reference: Path, unit, precision: str, stored_in_32_bits=None) -> dict:
+    """Evaluate the reference configuration and compare with the CPU reference backend.
+
+    `stored_in_32_bits` is the System of `context` where OpenMM keeps its charges in 32 bits and
+    computes in 64 (charge_storage.predicts_offset), else None. The offset of that storage is then
+    computed from the System, never from the deviation, and the energy limit applies to what is
+    left. No limit changes, and the forces are compared as they are."""
     import openmm as mm
 
     ref = json.loads((reference / "reference.json").read_text())
@@ -423,7 +431,8 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
     energy = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
     forces = state.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
     e_ref = float(ref["energy_kjmol"])
-    de = abs(energy - e_ref) / max(abs(e_ref), 1.0)
+    scale = max(abs(e_ref), 1.0)
+    de = abs(energy - e_ref) / scale
     worst, largest = np.abs(forces - forces_ref).max(), np.abs(forces_ref).max()
     with np.errstate(divide="ignore"):  # no force in the reference: only the same forces agree
         df = float(worst / largest) if worst != 0.0 else 0.0
@@ -434,16 +443,37 @@ def conformance(context, reference: Path, unit, precision: str) -> dict:
         "reference_energy_kjmol": e_ref,
         "energy_kjmol": energy,
     }
+    judged = de
+    if stored_in_32_bits is not None:
+        offset = charge_storage_offset(stored_in_32_bits, positions, ref.get("cell_nm")).total_kjmol
+        rest = energy - e_ref - offset
+        judged = abs(rest) / scale
+        result["conformance_energy_offset_kjmol"] = offset
+        result["conformance_energy_rest_kjmol"] = rest
+        result["conformance_energy_rest_relative"] = judged
     force_tolerance = FORCE_TOLERANCE.get(precision) or ref["tolerance_force_relative"]
     result["conformance_force_tolerance"] = force_tolerance
     # written so that NaN fails: every comparison with it is false
-    if not (de <= ref["tolerance_energy_relative"] and df <= force_tolerance):
+    if not (judged <= ref["tolerance_energy_relative"] and df <= force_tolerance):
         raise ModelError(
             f"conformance check failed: energy {energy:.6f} vs {e_ref:.6f} kJ/mol "
-            f"(relative {de:.1e}, tolerance {ref['tolerance_energy_relative']:.0e}), "
+            f"(relative {judged:.1e}, tolerance {ref['tolerance_energy_relative']:.0e}), "
             f"forces max relative {df:.1e} (tolerance {force_tolerance:.0e}, {precision})"
+            f"{offset_text(result)}"
         )
     return result
+
+
+def offset_text(check: dict) -> str:
+    """Deviation, prediction and rest in kJ/mol, where a prediction was made; else nothing."""
+    if "conformance_energy_offset_kjmol" not in check:
+        return ""
+    deviation = check["energy_kjmol"] - check["reference_energy_kjmol"]
+    return (
+        f"; energy deviation {deviation:+.6f} kJ/mol, predicted from the 32-bit charge storage "
+        f"{check['conformance_energy_offset_kjmol']:+.6f}, rest "
+        f"{check['conformance_energy_rest_kjmol']:+.6f} (the relative energy is the rest's)"
+    )
 
 
 def drude_provenance(plan: Plan, integrator) -> dict:
@@ -583,7 +613,8 @@ def run(args: argparse.Namespace) -> int:
     ):
         raise ModelError(DRUDE_NO_REFERENCE)
     elif args.reference is not None:
-        check = conformance(context, Path(args.reference), unit, args.precision)
+        stored = system if predicts_offset(args.platform, args.precision) else None
+        check = conformance(context, Path(args.reference), unit, args.precision, stored)
     elif not args.no_conformance:
         raise ConfigError("--reference is required (written by `ucmd run`); see --no-conformance")
 
@@ -850,10 +881,11 @@ def run(args: argparse.Namespace) -> int:
         file=sys.stderr, flush=True,
     )  # fmt: skip
     if check:
+        judged = check.get("conformance_energy_rest_relative", check["conformance_energy_relative"])
         print(
             f"  conformance with {check['conformance_reference_engine']}: energy "
-            f"{check['conformance_energy_relative']:.1e}, forces "
-            f"{check['conformance_force_relative']:.1e} (relative)",
+            f"{judged:.1e}, forces "
+            f"{check['conformance_force_relative']:.1e} (relative){offset_text(check)}",
             file=sys.stderr, flush=True,
         )  # fmt: skip
     stop = Stop()
